@@ -80,7 +80,12 @@ Shader "Hidden/BURP-E/Reflections"
                 float4 cb = mul(UNITY_MATRIX_P, float4(b,1));
                 float2 ua = ComputeScreenPos(ca).xy / ca.w;
                 float2 ub = ComputeScreenPos(cb).xy / cb.w;
-                float2 span = (ub-ua)*_ScaledScreenParams.xy;
+                float2 dir = ub-ua;
+                float2 boundary = lerp(float2(0.001,0.001),float2(0.999,0.999),step(0,dir));
+                float2 limit = (boundary-ua)/(dir + (step(0,dir)*2-1)*1e-6);
+                float endT = saturate(min(limit.x,limit.y));
+                if (endT <= 0.0001) return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
+                float2 span = dir*endT*_ScaledScreenParams.xy;
                 float pixels = max(abs(span.x),abs(span.y));
                 float count = min(_BurpeSettings.y, max(1.0, ceil(pixels/2.0)));
                 float ka = rcp(ca.w), kb = rcp(cb.w);
@@ -88,10 +93,11 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 hitUV = 0;
                 float hit = 0;
                 float prevT = 0;
+                float hitError = 0;
                 bool front = false;
                 [loop] for (int i=1; i <= (int)count; ++i)
                 {
-                    float t = i/count;
+                    float t = endT*i/count;
                     float2 suv = lerp(ua,ub,t);
                     if (any(suv <= 0.001) || any(suv >= 0.999)) break;
                     float sd = SampleSceneDepth(suv);
@@ -117,7 +123,7 @@ Shader "Hidden/BURP-E/Reflections"
                         float error=hz+TransformWorldToView(WorldAt(hu,hd)).z;
                         if(!IsSky(hd) && error>=0 && error<_BurpeSettings.w &&
                            length((hu-uv)*_ScaledScreenParams.xy)>2.0)
-                        { hitUV=hu; hit=1; break; }
+                        { hitUV=hu; hit=1; hitError=error; break; }
                         front=false;
                     }
                     prevT=t;
@@ -130,17 +136,25 @@ Shader "Hidden/BURP-E/Reflections"
                 // Add a screen-space specular contribution without attenuating direct or diffuse lighting.
                 // Probe replacement requires a separately available indirect specular term.
                 float roughness = 1-smoothness;
-                float2 radius = roughness*roughness*12.0/_ScaledScreenParams.xy;
+                float2 radius = roughness*roughness*min(24.0,4.0+length((hitUV-uv)*_ScaledScreenParams.xy)*0.06)/_ScaledScreenParams.xy;
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
                 if (roughness > 0.08)
                 {
-                    reflected *= 0.4;
-                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV+float2(radius.x,0))).rgb;
-                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV-float2(radius.x,0))).rgb;
-                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV+float2(0,radius.y))).rgb;
-                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV-float2(0,radius.y))).rgb;
+                    float centerDepth = LinearEyeDepth(SampleSceneDepth(hitUV),_ZBufferParams);
+                    float weight = 1;
+                    [unroll] for(int k=0;k<4;k++)
+                    {
+                        float2 axis = k<2 ? float2(radius.x,0) : float2(0,radius.y);
+                        float2 tap = saturate(hitUV + axis*((k%2)==0?1:-1));
+                        float td = SampleSceneDepth(tap);
+                        float dz = abs(LinearEyeDepth(td,_ZBufferParams)-centerDepth);
+                        float w = IsSky(td)?0:exp2(-dz/max(0.02,centerDepth*0.025));
+                        reflected += SAMPLE_TEXTURE2D_X(_BlitTexture,sampler_LinearClamp,tap).rgb*w;
+                        weight += w;
+                    }
+                    reflected /= weight;
                 }
-                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a), baseColor.a);
+                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a * saturate(1-hitError/max(_BurpeSettings.w,0.001))), baseColor.a);
             }
             ENDHLSL
         }
