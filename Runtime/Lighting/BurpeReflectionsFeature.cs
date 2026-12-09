@@ -14,7 +14,7 @@ namespace ByKush.BURPE
         [SerializeField, Min(0.1f)] private float distance = 20f;
         [SerializeField, Min(0.01f)] private float thickness = 0.2f;
         [SerializeField] private bool debugHits;
-        [SerializeField, Range(0, 1)] private float minimumSmoothness = 0.5f;
+        [SerializeField, HideInInspector] private float minimumSmoothness = 0.5f; // Legacy serialized setting; no longer controls reflection energy.
         [SerializeField] private bool debugSmoothness;
         private enum MaterialDebug { Off, Reflectance, Occlusion, Normals }
         [SerializeField] private MaterialDebug materialDebug;
