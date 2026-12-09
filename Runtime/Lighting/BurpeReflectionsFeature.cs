@@ -16,7 +16,7 @@ namespace ByKush.BURPE
         [SerializeField] private bool debugHits;
         [SerializeField, HideInInspector] private float minimumSmoothness = 0.5f; // Legacy serialized setting; no longer controls reflection energy.
         [SerializeField] private bool debugSmoothness;
-        private enum MaterialDebug { Off, Reflectance, Occlusion, Normals }
+        private enum MaterialDebug { Off, Reflectance, Occlusion, Normals, Roughness, RoughnessBands, ReflectionCorrection }
         [SerializeField] private MaterialDebug materialDebug;
         [System.Serializable]
         private struct WorldProxy
@@ -25,6 +25,11 @@ namespace ByKush.BURPE
             public Vector3 size;
             [ColorUsage(false, true)] public Color radiance;
         }
+        [SerializeField, Range(1, 16)] private int raysPerPixel = 4;
+        [SerializeField] private bool environmentRelativeResolve = true;
+        [Tooltip("Use the closest active reflection probe containing the camera as the radiance reference. If none exists, use Unity's sky reflection.")]
+        [SerializeField] private bool useSceneRadiance = true;
+        [SerializeField] private ReflectionProbe radianceOverride;
         [SerializeField] private bool worldFallback = true;
         [SerializeField] private bool screenSpace = true;
         [SerializeField] private bool debugReflectionSource;
@@ -34,6 +39,24 @@ namespace ByKush.BURPE
         private readonly Vector4[] proxyRadiance = new Vector4[16];
         private Material material;
         private ReflectionPass pass;
+
+        private ReflectionProbe FindRadiance(Camera camera)
+        {
+            if (radianceOverride != null && radianceOverride.isActiveAndEnabled && radianceOverride.texture != null)
+                return radianceOverride;
+            ReflectionProbe best = null;
+            float bestDistance = float.PositiveInfinity;
+            int bestImportance = int.MinValue;
+            foreach (var probe in Object.FindObjectsByType<ReflectionProbe>())
+            {
+                if (!probe.isActiveAndEnabled || probe.texture == null || !probe.bounds.Contains(camera.transform.position))
+                    continue;
+                float d = (probe.transform.position-camera.transform.position).sqrMagnitude;
+                if (probe.importance > bestImportance || (probe.importance == bestImportance && d < bestDistance))
+                { best = probe; bestImportance = probe.importance; bestDistance = d; }
+            }
+            return best;
+        }
 
         public override void Create()
         {
@@ -46,7 +69,7 @@ namespace ByKush.BURPE
 
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData data)
         {
-            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness && materialDebug == MaterialDebug.Off)) return;
+            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness && !debugReflectionSource && materialDebug == MaterialDebug.Off)) return;
             if (data.cameraData.renderType != CameraRenderType.Base) return;
             if (data.cameraData.cameraType != CameraType.Game && data.cameraData.cameraType != CameraType.SceneView) return;
             material.SetVector("_BurpeSettings", new Vector4(intensity, steps, distance, thickness));
@@ -66,6 +89,23 @@ namespace ByKush.BURPE
             material.SetVectorArray("_BurpeProxyRadiance", proxyRadiance);
             material.SetFloat("_BurpeScreenSpace", screenSpace ? 1 : 0);
             material.SetFloat("_BurpeDebugSource", debugReflectionSource ? 1 : 0);
+            material.SetInt("_BurpeRayCount", Mathf.Clamp(raysPerPixel,1,16));
+            material.SetFloat("_BurpeDeltaResolve", environmentRelativeResolve ? 1 : 0);
+            var capture = useSceneRadiance ? FindRadiance(data.cameraData.camera) : null;
+            var texture = useSceneRadiance ? (capture != null ? capture.texture : ReflectionProbe.defaultTexture) : null;
+            material.SetFloat("_BurpeHasCapture", texture != null ? 1 : 0);
+            material.SetFloat("_BurpeCaptureBox", capture != null && capture.boxProjection ? 1 : 0);
+            if (texture != null)
+            {
+                material.SetTexture("_BurpeCapture", texture);
+                material.SetVector("_BurpeCaptureHDR", capture != null ? capture.textureHDRDecodeValues : ReflectionProbe.defaultTextureHDRDecodeValues);
+                if (capture != null)
+                {
+                    material.SetVector("_BurpeCapturePosition",capture.transform.position);
+                    material.SetVector("_BurpeCaptureMin",capture.bounds.min);
+                    material.SetVector("_BurpeCaptureMax",capture.bounds.max);
+                }
+            }
             pass.Material = material;
             pass.MinimumSmoothness = minimumSmoothness;
             pass.DebugSmoothness = debugSmoothness;
