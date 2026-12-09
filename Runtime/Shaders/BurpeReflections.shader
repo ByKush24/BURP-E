@@ -54,7 +54,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float metallic = saturate((g1.r - 0.04) / 0.96);
                 float3 f0 = (flags & 8u) != 0u ? g1.rgb : lerp(0.04.xxx, g0.rgb, metallic);
                 float reflectivity = max(f0.r,max(f0.g,f0.b));
-                if ((flags & 2u) != 0u) reflectivity = 0;
+                // Direct specular disable does not disable indirect reflections.
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
                 if (_BurpeDebugMaterial > 0.5 && _BurpeDebugMaterial < 1.5) return half4(f0,1);
                 if (_BurpeDebugMaterial > 1.5 && _BurpeDebugMaterial < 2.5) return half4(g1.aaa,1);
@@ -106,7 +106,7 @@ Shader "Hidden/BURP-E/Reflections"
                     float sd = SampleSceneDepth(suv);
                     if (IsSky(sd)) { front=false; prevT=t; continue; }
                     float rz = lerp(za,zb,t)/lerp(ka,kb,t);
-                    float delta = rz + TransformWorldToView(WorldAt(suv,sd)).z;
+                    float delta = rz - LinearEyeDepth(sd, _ZBufferParams);
                     if (delta < 0) front=true;
                     else if (front)
                     {
@@ -117,13 +117,13 @@ Shader "Hidden/BURP-E/Reflections"
                             float2 mu=lerp(ua,ub,m);
                             float md=SampleSceneDepth(mu);
                             float mz=lerp(za,zb,m)/lerp(ka,kb,m);
-                            if(IsSky(md) || mz+TransformWorldToView(WorldAt(mu,md)).z<0) lo=m;
+                            if(IsSky(md) || mz-LinearEyeDepth(md, _ZBufferParams)<0) lo=m;
                             else hi=m;
                         }
                         float2 hu=lerp(ua,ub,hi);
                         float hd=SampleSceneDepth(hu);
                         float hz=lerp(za,zb,hi)/lerp(ka,kb,hi);
-                        float error=hz+TransformWorldToView(WorldAt(hu,hd)).z;
+                        float error=hz-LinearEyeDepth(hd, _ZBufferParams);
                         if(!IsSky(hd) && error>=0 && error<_BurpeSettings.w &&
                            length((hu-uv)*_ScaledScreenParams.xy)>2.0)
                         { hitUV=hu; hit=1; hitError=error; break; }
