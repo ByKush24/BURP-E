@@ -18,6 +18,20 @@ namespace ByKush.BURPE
         [SerializeField] private bool debugSmoothness;
         private enum MaterialDebug { Off, Reflectance, Occlusion, Normals }
         [SerializeField] private MaterialDebug materialDebug;
+        [System.Serializable]
+        private struct WorldProxy
+        {
+            public Vector3 center;
+            public Vector3 size;
+            [ColorUsage(false, true)] public Color radiance;
+        }
+        [SerializeField] private bool worldFallback = true;
+        [SerializeField] private bool screenSpace = true;
+        [SerializeField] private bool debugReflectionSource;
+        [SerializeField] private WorldProxy[] worldProxies = new WorldProxy[0];
+        private readonly Vector4[] proxyCenters = new Vector4[16];
+        private readonly Vector4[] proxyExtents = new Vector4[16];
+        private readonly Vector4[] proxyRadiance = new Vector4[16];
         private Material material;
         private ReflectionPass pass;
 
@@ -38,6 +52,20 @@ namespace ByKush.BURPE
             material.SetVector("_BurpeSettings", new Vector4(intensity, steps, distance, thickness));
             material.SetFloat("_BurpeDebug", debugHits ? 1 : 0);
             material.SetFloat("_BurpeDebugMaterial", (float)materialDebug);
+            int count = worldFallback && worldProxies != null ? Mathf.Min(16, worldProxies.Length) : 0;
+            for (int i = 0; i < count; i++)
+            {
+                var p = worldProxies[i];
+                proxyCenters[i] = p.center;
+                proxyExtents[i] = new Vector4(Mathf.Max(0.001f, Mathf.Abs(p.size.x)*0.5f), Mathf.Max(0.001f, Mathf.Abs(p.size.y)*0.5f), Mathf.Max(0.001f, Mathf.Abs(p.size.z)*0.5f), 0);
+                proxyRadiance[i] = p.radiance.linear;
+            }
+            material.SetInt("_BurpeProxyCount", count);
+            material.SetVectorArray("_BurpeProxyCenters", proxyCenters);
+            material.SetVectorArray("_BurpeProxyExtents", proxyExtents);
+            material.SetVectorArray("_BurpeProxyRadiance", proxyRadiance);
+            material.SetFloat("_BurpeScreenSpace", screenSpace ? 1 : 0);
+            material.SetFloat("_BurpeDebugSource", debugReflectionSource ? 1 : 0);
             pass.Material = material;
             pass.MinimumSmoothness = minimumSmoothness;
             pass.DebugSmoothness = debugSmoothness;
@@ -77,7 +105,7 @@ namespace ByKush.BURPE
                 desc.msaaSamples = MSAASamples.None;
                 desc.depthBufferBits = DepthBits.None;
                 var destination = graph.CreateTexture(desc);
-                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Screen Space Reflections", out var data))
+                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Hybrid Reflections", out var data))
                 {
                     data.Source = source;
                     data.G0 = gb[0]; data.G1 = gb[1]; data.G2 = gb[2];
