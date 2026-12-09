@@ -143,7 +143,7 @@ namespace ByKush.BURPE
         private sealed class History
         {
             public readonly RTHandle[] Color=new RTHandle[2],Geometry=new RTHandle[2];
-            public int Index,Width,Height,Frame=-1,Signature;
+            public int Index,Width,Height,Frame=-1,Signature,WorldRevision;
             public bool Valid;
             public Vector3 CameraPosition;
             public BurpeWorldAsset Asset;
@@ -288,7 +288,7 @@ namespace ByKush.BURPE
                     int signature=Settings.Signature(),now=Time.frameCount;
                     bool motionValid=resources.motionVectorColor.IsValid();
                     bool canReuse=Settings.Temporal&&Application.isPlaying&&camera.cameraType==CameraType.Game&&
-                        motionValid&&history.Valid&&history.Frame==now-1&&history.Asset==Scene.BakedScene&&history.Signature==signature&&
+                        motionValid&&history.Valid&&history.Frame==now-1&&history.Asset==Scene.BakedScene&&history.Signature==signature&&history.WorldRevision==Scene.Revision&&
                         Vector3.Distance(history.CameraPosition,camera.transform.position)<5;
                     int prev=history.Index,next=1-prev;
                     var oldColor=graph.ImportTexture(history.Color[prev]);
@@ -319,7 +319,7 @@ namespace ByKush.BURPE
                     }
                     resolved=newColor;
                     history.Index=next;history.Valid=true;history.Frame=now;
-                    history.Signature=signature;history.Asset=Scene.BakedScene;history.CameraPosition=camera.transform.position;
+                    history.Signature=signature;history.Asset=Scene.BakedScene;history.WorldRevision=Scene.Revision;history.CameraPosition=camera.transform.position;
                 }
                 else history.Valid=false;
                 var outputDesc=sourceDesc;outputDesc.name="_BurpeWorldLightingComposite";
