@@ -119,7 +119,7 @@ namespace ByKush.BURPE
                 foreach(var l in lights)
                 {
                     if(Count>=16)break;
-                    if(!l.isActiveAndEnabled||l.intensity<=0||l.lightmapBakeType==LightmapBakeType.Baked)continue;
+                    if(!l.isActiveAndEnabled||l.intensity<=0||l.bakingOutput.lightmapBakeType==LightmapBakeType.Baked)continue;
                     if(l.type!=LightType.Directional&&l.type!=LightType.Point&&l.type!=LightType.Spot)continue;
                     int i=Count++;
                     float kind=l.type==LightType.Directional?0:l.type==LightType.Point?1:2;
