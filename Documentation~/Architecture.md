@@ -13,6 +13,4 @@ BURP-E extends URP without forking it. Render Graph is the preferred integration
 
 ## Initial milestone
 
-Implement and validate a Render Graph integration and material-data contract before hybrid reflections. Support standard URP materials where practical. Prefer vendor-neutral GPU paths; hardware ray tracing is optional. Validate GPU timings, camera stacking, dynamic resolution and resource lifetime before enabling effects by default.
-
-Current status: package scaffold only; no rendering effects implemented or validated.
+An experimental Render Graph entry point and frame context now exist. See [Core integration](Core.md). Next: validate compilation and camera behavior, implement persistent history and sampleable scene inputs, then establish the material-data contract before hybrid reflections. Prefer vendor-neutral GPU paths; hardware ray tracing is optional. No visual effects implemented yet.
