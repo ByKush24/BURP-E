@@ -44,6 +44,26 @@ Shader "Hidden/BURP-E/Reflections"
                 }
                 return found;
             }
+            // Split-sum environment BRDF fit (GGX, Epic/Karis formulation).
+            float3 IntegratedSpecular(float3 f0, float roughness, float NoV)
+            {
+                float4 c0 = float4(-1,-0.0275,-0.572,0.022);
+                float4 c1 = float4(1,0.0425,1.04,-0.04);
+                float4 r = roughness*c0+c1;
+                float a004 = min(r.x*r.x,exp2(-9.28*NoV))*r.x+r.y;
+                float2 ab = float2(-1.04,1.04)*a004+r.zw;
+                return saturate(f0*ab.x+ab.y);
+            }
+            float3 SampleGGXReflection(float3 n, float3 v, float roughness, float2 xi)
+            {
+                float alpha = max(0.001,roughness*roughness);
+                float phi = 6.2831853*xi.x;
+                float cosTheta = sqrt((1-xi.y)/(1+(alpha*alpha-1)*xi.y));
+                float sinTheta = sqrt(saturate(1-cosTheta*cosTheta));
+                float3 t = normalize(cross(abs(n.z)<0.999?float3(0,0,1):float3(1,0,0),n));
+                float3 h = normalize(t*cos(phi)*sinTheta+cross(n,t)*sin(phi)*sinTheta+n*cosTheta);
+                return reflect(-v,h);
+            }
             TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
             TEXTURE2D_X(_BurpeG2);
@@ -91,7 +111,7 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
                 if (_BurpeDebugMaterial > 0.5 && _BurpeDebugMaterial < 1.5) return half4(f0,1);
                 if (_BurpeDebugMaterial > 1.5 && _BurpeDebugMaterial < 2.5) return half4(g1.aaa,1);
-                float materialWeight = smoothstep(0.0, max(0.05, _BurpeMinSmoothness), smoothness);
+                float materialWeight = smoothstep(0.0, max(0.05, _BurpeMinSmoothness), smoothness); // coverage policy, not BRDF
                 if (_BurpeDebugMaterial < 0.5 && (materialWeight <= 0 || reflectivity <= 0.0001))
                     return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
@@ -104,6 +124,8 @@ Shader "Hidden/BURP-E/Reflections"
                 n = normalize(n);
                 if (_BurpeDebugMaterial > 2.5) return half4(n*0.5+0.5,1);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
+                float roughness = 1-smoothness;
+                float3 specularResponse = IntegratedSpecular(f0,roughness,saturate(dot(n,v)));
                 float3 ray = reflect(-v, n);
                 float3 origin = p + n * max(0.005, min(0.025, EyeDepthAt(uv, depth) * 0.002));
                 float3 endPoint = origin + ray * _BurpeSettings.z;
@@ -167,30 +189,44 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebug > 0.5) return half4(hit, hit, hit, 1);
                 if (hit == 0)
                 {
-                    float3 worldRadiance;
-                    bool worldHit = TraceWorld(origin,ray,worldRadiance);
+                    float3 worldRadiance = 0;
+                    bool worldHit = false;
+                    if (_BurpeProxyCount > 0)
+                    {
+                        float total = 0;
+                        [loop] for(int k=0;k<12;k++)
+                        {
+                            float2 xi = float2(frac(k*0.61803398875),(k+0.5)/12.0);
+                            float3 direction = SampleGGXReflection(n,v,roughness,xi);
+                            float w = saturate(dot(n,direction));
+                            float3 sampleRadiance;
+                            if(w>0 && TraceWorld(origin,direction,sampleRadiance))
+                            { worldRadiance += sampleRadiance*w; worldHit = true; }
+                            total += w;
+                        }
+                        worldRadiance /= max(total,0.0001);
+                    }
                     if (_BurpeDebugSource > 0.5) return worldHit ? half4(0,0.6,1,1) : half4(0,0,0,1);
                     if (!worldHit) return baseColor;
-                    float3 worldFresnel = saturate(f0)+(1-saturate(f0))*pow(1-saturate(dot(n,v)),5);
-                    return half4(baseColor.rgb + worldRadiance * saturate(_BurpeSettings.x*worldFresnel*materialWeight*g1.a),baseColor.a);
+                    return half4(baseColor.rgb + worldRadiance * saturate(_BurpeSettings.x*specularResponse*materialWeight*g1.a),baseColor.a);
                 }
                 if (_BurpeDebugSource > 0.5) return half4(0,1,0,1);
                 float2 edge = min(hitUV, 1 - hitUV);
                 float fade = saturate(min(edge.x, edge.y) * 12) * saturate(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y))*12);
-                float3 fresnel = saturate(f0) + (1 - saturate(f0)) * pow(1 - saturate(dot(n,v)), 5);
+
                 // Add a screen-space specular contribution without attenuating direct or diffuse lighting.
                 // Probe replacement requires a separately available indirect specular term.
-                float roughness = 1-smoothness;
-                float2 radius = roughness*roughness*min(24.0,4.0+length((hitUV-uv)*_ScaledScreenParams.xy)*0.06)/_ScaledScreenParams.xy;
+                float2 radius = roughness*roughness*min(96.0,8.0+length((hitUV-uv)*_ScaledScreenParams.xy)*0.35)/_ScaledScreenParams.xy;
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
                 if (roughness > 0.08)
                 {
                     float centerDepth = EyeDepthAt(hitUV, SampleSceneDepth(hitUV));
                     float weight = 1;
-                    [unroll] for(int k=0;k<4;k++)
+                    [unroll] for(int k=0;k<12;k++)
                     {
-                        float2 axis = k<2 ? float2(radius.x,0) : float2(0,radius.y);
-                        float2 tap = saturate(hitUV + axis*((k%2)==0?1:-1));
+                        float angle = k*2.39996323;
+                        float2 axis = float2(cos(angle),sin(angle))*sqrt((k+0.5)/12.0);
+                        float2 tap = saturate(hitUV + axis*radius);
                         float td = SampleSceneDepth(tap);
                         float dz = abs(EyeDepthAt(tap, td)-centerDepth);
                         float w = IsSky(td)?0:exp2(-dz/max(0.02,centerDepth*0.025));
@@ -199,7 +235,7 @@ Shader "Hidden/BURP-E/Reflections"
                     }
                     reflected /= weight;
                 }
-                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a * saturate(1-hitError/max(_BurpeSettings.w,0.001))), baseColor.a);
+                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * specularResponse * fade * materialWeight * g1.a * saturate(1-hitError/max(_BurpeSettings.w,0.001))), baseColor.a);
             }
             ENDHLSL
         }
