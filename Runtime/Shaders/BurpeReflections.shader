@@ -3,18 +3,12 @@ Shader "Hidden/BURP-E/Reflections"
     SubShader
     {
         Tags { "RenderPipeline"="UniversalPipeline" }
-        Pass
-        {
-            ZWrite Off ZTest Always Cull Off
-            HLSLPROGRAM
-            #pragma target 4.5
-            #pragma vertex Vert
-            #pragma fragment Frag
+        HLSLINCLUDE
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Packing.hlsl"
-            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+
             float4 _BurpeSettings;
             float _BurpeDebug;
             float _BurpeMinSmoothness, _BurpeDebugSmoothness, _BurpeDebugMaterial;
@@ -131,6 +125,7 @@ Shader "Hidden/BURP-E/Reflections"
             TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
             TEXTURE2D_X(_BurpeG2);
+            TEXTURE2D_X(_BurpeCorrection);
 
             bool IsSky(float depth)
             {
@@ -156,12 +151,27 @@ Shader "Hidden/BURP-E/Reflections"
                 return LinearEyeDepth(depth, _ZBufferParams);
             }
 
+            float3 DecodeNormal(float2 uv)
+            {
+                float3 n=SAMPLE_TEXTURE2D_X(_BurpeG2,sampler_PointClamp,uv).rgb;
+                #if defined(_GBUFFER_NORMALS_OCT)
+                n=UnpackNormalOctQuadEncode(Unpack888ToFloat2(n)*2-1);
+                #endif
+                return n*rsqrt(max(dot(n,n),1e-8));
+            }
+            bool DebugActive()
+            {
+                return _BurpeDebug>0.5 || _BurpeDebugSmoothness>0.5 || _BurpeDebugMaterial>0.5 || _BurpeDebugSource>0.5 || _BurpeIrradianceDebug>0.5;
+            }
+
             bool TraceScreen(float3 origin, float3 ray, float2 receiverUV, out float2 hitUV, out float hitError)
             {
+                hitUV=0; hitError=0;
                 float3 endPoint = origin + ray * _BurpeSettings.z;
                 float3 a = TransformWorldToView(origin);
                 float3 b = TransformWorldToView(endPoint);
                 float nearZ = -_ProjectionParams.y * 1.01;
+                if (a.z >= nearZ) return false;
                 if (b.z > nearZ)
                     b = lerp(a, b, saturate((nearZ-a.z)/(b.z-a.z)));
                 float4 ca = mul(UNITY_MATRIX_P, float4(a,1));
@@ -172,6 +182,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 boundary = lerp(float2(0.001,0.001),float2(0.999,0.999),step(0,dir));
                 float2 limit = (boundary-ua)/(dir + (step(0,dir)*2-1)*1e-6);
                 float endT = saturate(min(limit.x,limit.y));
+                if (any(ua<=0) || any(ua>=1)) return false;
                 if (endT <= 0.0001) endT = 0;
                 float2 span = dir*endT*_ScaledScreenParams.xy;
                 float pixels = max(abs(span.x),abs(span.y));
@@ -209,7 +220,13 @@ Shader "Hidden/BURP-E/Reflections"
                         float hd=SampleSceneDepth(hu);
                         float hz=lerp(za,zb,hi)/lerp(ka,kb,hi);
                         float error=hz-EyeDepthAt(hu, hd);
-                        if(!IsSky(hd) && error>=0 && error<_BurpeSettings.w &&
+                        float3 hp=WorldAt(hu,hd);
+                        float3 hn=DecodeNormal(hu);
+                        float travel=dot(hp-origin,ray);
+                        float separation=length(hp-origin-ray*travel);
+                        float footprint=max(0.003,EyeDepthAt(hu,hd)*4.0/max(_ScaledScreenParams.y,1));
+                        if(!IsSky(hd) && error>=0 && error<min(_BurpeSettings.w,footprint*2) &&
+                           travel>0.02 && separation<min(_BurpeSettings.w,footprint*2) && dot(hn,-ray)>0.02 &&
                            length((hu-receiverUV)*_ScaledScreenParams.xy)>2.0)
                         { hitUV=hu; hit=1; hitError=error; break; }
                         front=false;
@@ -224,9 +241,9 @@ Shader "Hidden/BURP-E/Reflections"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 float2 uv = input.texcoord;
                 float4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
-                bool debug = _BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5 || _BurpeDebugSource > 0.5 || _BurpeIrradianceDebug > 0.5;
+                bool debug = DebugActive();
                 float depth = SampleSceneDepth(uv);
-                if (IsSky(depth)) return debug ? half4(0,0,0,1) : baseColor;
+                if (IsSky(depth)) return debug ? half4(0,0,0,1) : half4(0,0,0,0);
                 float4 g2 = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv);
                 float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
                 float4 g1 = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv);
@@ -251,7 +268,7 @@ Shader "Hidden/BURP-E/Reflections"
                 #else
                     n = g2.rgb;
                 #endif
-                if (dot(n,n)<0.1) return debug ? half4(0,0,0,1) : baseColor;
+                if (dot(n,n)<0.1) return debug ? half4(0,0,0,1) : half4(0,0,0,0);
                 n = normalize(n);
                 if (_BurpeDebugMaterial > 2.5 && _BurpeDebugMaterial < 3.5) return half4(n*0.5+0.5,1);
                 float3 p = WorldAt(uv,depth);
@@ -263,16 +280,18 @@ Shader "Hidden/BURP-E/Reflections"
                 float3 diffuseCorrection=diffuse*irradianceDelta*_BurpeIrradianceStrength*g1.a;
                 // A cleared GBuffer or a material whose packed specular is disabled is not a valid specular receiver.
                 if (max(g1.r,max(g1.g,g1.b)) < 0.0001 || g1.a <= 0.0001)
-                    return debug ? half4(0,0,0,1) : half4(max(0,baseColor.rgb+diffuseCorrection),baseColor.a);
+                    return debug ? half4(0,0,0,1) : half4(diffuseCorrection,1);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
-                if (dot(n,v) <= 0) return debug ? half4(0,0,0,1) : baseColor;
+                if (dot(n,v) <= 0) return debug ? half4(0,0,0,1) : half4(0,0,0,0);
                 float3 origin = p+n*max(0.005,min(0.025,EyeDepthAt(uv,depth)*0.002));
                 int count = roughness < 0.025 ? 1 : clamp(_BurpeRayCount,1,16);
                 float3 correction = 0;
+                float2 pixel=floor(uv*_ScaledScreenParams.xy);
+                float2 rotation=frac(float2(dot(pixel,float2(0.06711056,0.00583715)),dot(pixel,float2(0.754877666,0.569840296)))*float2(52.9829189,1));
                 float screenHits = 0, worldHits = 0, captureHits = 0;
                 [loop] for(int k=0;k<count;k++)
                 {
-                    float2 xi = count==1 ? float2(0,0) : float2(frac((k+0.5)*0.61803398875),(k+0.5)/count);
+                    float2 xi = count==1 ? float2(0,0) : frac(float2((k+0.5)*0.61803398875,(k+0.5)/count)+rotation);
                     float3 weight;
                     float3 ray = GGXDirection(n,v,roughness,xi,saturate(f0),weight);
                     if (max(weight.r,max(weight.g,weight.b))<=0) continue;
@@ -305,8 +324,66 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebug > 0.5) return half4((screenHits/count).xxx,1);
                 if (_BurpeDebugSource > 0.5) return half4(captureHits/count,screenHits/count,worldHits/count,1);
                 if (_BurpeDebugMaterial > 5.5) return half4(abs(correction/count),1);
-                return half4(max(0,baseColor.rgb+diffuseCorrection+correction/count*_BurpeSettings.x*g1.a),baseColor.a);
+                return half4(diffuseCorrection+correction/count*_BurpeSettings.x*g1.a,1);
             }
+            // Reconstruct the signed indirect correction separately from direct lighting.
+            half4 Resolve(Varyings input):SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                float2 uv=input.texcoord;
+                float4 center=SAMPLE_TEXTURE2D_X(_BurpeCorrection,sampler_PointClamp,uv);
+                if(DebugActive()) return center;
+                float4 baseColor=SAMPLE_TEXTURE2D_X(_BlitTexture,sampler_LinearClamp,uv);
+                if(center.a<0.5) return baseColor;
+                float depth=SampleSceneDepth(uv);
+                float roughness=1-saturate(SAMPLE_TEXTURE2D_X(_BurpeG2,sampler_PointClamp,uv).a);
+                if(roughness<0.035) return half4(max(0,baseColor.rgb+center.rgb),baseColor.a);
+                float3 p=WorldAt(uv,depth), n=DecodeNormal(uv);
+                float3 f=SAMPLE_TEXTURE2D_X(_BurpeG1,sampler_PointClamp,uv).rgb;
+                float eye=EyeDepthAt(uv,depth);
+                float radius=lerp(1.5,9.0,saturate(roughness*2));
+                float3 sum=center.rgb; float total=1;
+                [unroll] for(int i=0;i<24;i++)
+                {
+                    float phi=i*2.39996323;
+                    float2 tap=uv+float2(cos(phi),sin(phi))*sqrt((i+0.5)/24.0)*radius/_ScaledScreenParams.xy;
+                    if(any(tap<=0)||any(tap>=1)) continue;
+                    float4 c=SAMPLE_TEXTURE2D_X(_BurpeCorrection,sampler_PointClamp,tap);
+                    if(c.a<0.5) continue;
+                    float d=SampleSceneDepth(tap);
+                    if(IsSky(d)) continue;
+                    float3 q=WorldAt(tap,d), m=DecodeNormal(tap);
+                    float r=1-saturate(SAMPLE_TEXTURE2D_X(_BurpeG2,sampler_PointClamp,tap).a);
+                    float3 g=SAMPLE_TEXTURE2D_X(_BurpeG1,sampler_PointClamp,tap).rgb;
+                    float plane=abs(dot(q-p,n));
+                    float tolerance=max(0.004,eye*2.0/_ScaledScreenParams.y);
+                    float w=exp2(-plane/tolerance*4)*pow(saturate(dot(n,m)),32)
+                         *exp2(-abs(r-roughness)*32-dot(f-g,f-g)*32);
+                    sum+=c.rgb*w; total+=w;
+                }
+                return half4(max(0,baseColor.rgb+sum/total),baseColor.a);
+            }
+        ENDHLSL
+        Pass
+        {
+            Name "Trace"
+            ZWrite Off ZTest Always Cull Off
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "Reconstruct"
+            ZWrite Off ZTest Always Cull Off
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex Vert
+            #pragma fragment Resolve
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             ENDHLSL
         }
     }
