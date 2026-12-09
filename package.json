@@ -1,6 +1,6 @@
 {
   "name": "com.bykush.burpe",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "displayName": "BURP-E",
   "description": "ByKush's Universal Render Pipeline Extension",
   "unity": "6000.6",
