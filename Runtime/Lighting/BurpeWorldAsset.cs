@@ -6,7 +6,7 @@ namespace ByKush.BURPE
     // Nodes: 3 vectors; triangles: 8 vectors; materials: 12 vectors.
     public sealed class BurpeWorldAsset : ScriptableObject
     {
-        public const int LayoutVersion = 1;
+        public const int LayoutVersion = 2;
         public const int NodeStride = 3, TriangleStride = 8, MaterialStride = 12;
         [SerializeField] private int layout = LayoutVersion;
         [SerializeField] private Vector4[] nodes;
