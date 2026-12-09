@@ -24,7 +24,7 @@ namespace ByKush.BURPE
             CoreUtils.Destroy(material);
             material = reflectionShader != null ? CoreUtils.CreateEngineMaterial(reflectionShader) : null;
             pass = new ReflectionPass { renderPassEvent = RenderPassEvent.BeforeRenderingTransparents };
-            pass.ConfigureInput(ScriptableRenderPassInput.Depth | ScriptableRenderPassInput.Normal);
+            pass.ConfigureInput(ScriptableRenderPassInput.Depth);
             pass.requiresIntermediateTexture = true;
         }
 
@@ -64,8 +64,7 @@ namespace ByKush.BURPE
             public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
             {
                 var resources = frame.Get<UniversalResourceData>();
-                if (resources.isActiveTargetBackBuffer || !resources.cameraDepthTexture.IsValid() ||
-                    !resources.cameraNormalsTexture.IsValid()) return;
+                if (resources.isActiveTargetBackBuffer || !resources.cameraDepthTexture.IsValid()) return;
                 var gb = resources.gBuffer;
                 if (gb == null || gb.Length < 3 || !gb[0].IsValid() || !gb[1].IsValid() || !gb[2].IsValid()) return;
                 var source = resources.activeColorTexture;
@@ -75,7 +74,7 @@ namespace ByKush.BURPE
                 desc.msaaSamples = MSAASamples.None;
                 desc.depthBufferBits = DepthBits.None;
                 var destination = graph.CreateTexture(desc);
-                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E SSR prototype", out var data))
+                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Screen Space Reflections", out var data))
                 {
                     data.Source = source;
                     data.G0 = gb[0]; data.G1 = gb[1]; data.G2 = gb[2];
@@ -88,7 +87,6 @@ namespace ByKush.BURPE
                     data.Material = Material;
                     builder.UseTexture(source, AccessFlags.Read);
                     builder.UseTexture(resources.cameraDepthTexture, AccessFlags.Read);
-                    builder.UseTexture(resources.cameraNormalsTexture, AccessFlags.Read);
                     builder.SetRenderAttachment(destination, 0, AccessFlags.Write);
                     builder.SetRenderFunc((PassData d, RasterGraphContext ctx) =>
                         {
