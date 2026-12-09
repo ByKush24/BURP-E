@@ -49,6 +49,19 @@ Shader "Hidden/BURP-E/Reflections"
             float _BurpeHasCapture, _BurpeCaptureBox, _BurpeDeltaResolve;
             float4 _BurpeCapturePosition, _BurpeCaptureMin, _BurpeCaptureMax, _BurpeCaptureHDR;
             TEXTURECUBE(_BurpeCapture); SAMPLER(sampler_BurpeCapture);
+            TEXTURECUBE(_BurpeSky); SAMPLER(sampler_BurpeSky);
+            float4 _BurpeSkyHDR;
+            float _BurpeHasSky, _BurpeLocalCapture, _BurpeIrradianceStrength, _BurpeIrradianceDebug;
+            int _BurpeIrradianceSamples;
+            float3 SkyRadiance(float3 d)
+            {
+                if (_BurpeHasSky < 0.5) return 0;
+                return DecodeHDREnvironment(SAMPLE_TEXTURECUBE_LOD(_BurpeSky,sampler_BurpeSky,d,0),_BurpeSkyHDR);
+            }
+            bool InCapture(float3 p)
+            {
+                return _BurpeLocalCapture>0.5 && all(p>=_BurpeCaptureMin.xyz) && all(p<=_BurpeCaptureMax.xyz);
+            }
 
             // NDF importance sampling. The GGX distribution cancels against its PDF.
             // Smith joint masking and Schlick Fresnel remain in the Monte Carlo weight.
@@ -76,6 +89,7 @@ Shader "Hidden/BURP-E/Reflections"
             float3 CaptureRadiance(float3 p, float3 direction)
             {
                 if (_BurpeHasCapture < 0.5) return 0;
+                if (_BurpeLocalCapture>0.5 && !InCapture(p)) return SkyRadiance(direction);
                 float3 d = direction;
                 if (_BurpeCaptureBox > 0.5 &&
                     all(p >= _BurpeCaptureMin.xyz) && all(p <= _BurpeCaptureMax.xyz))
@@ -87,6 +101,24 @@ Shader "Hidden/BURP-E/Reflections"
                 }
                 float4 encoded = SAMPLE_TEXTURECUBE_LOD(_BurpeCapture,sampler_BurpeCapture,d,0);
                 return DecodeHDREnvironment(encoded,_BurpeCaptureHDR);
+            }
+            // Cosine importance-sampled diffuse irradiance difference. The Lambertian
+            // cosine and 1/pi cancel against the sampling PDF.
+            float3 LocalIrradiance(float3 p,float3 n)
+            {
+                if (!InCapture(p) || _BurpeHasSky<0.5) return 0;
+                float3 t=normalize(cross(abs(n.z)<0.999?float3(0,0,1):float3(1,0,0),n));
+                float3 b=cross(n,t);
+                int count=clamp(_BurpeIrradianceSamples,4,32);
+                float3 sum=0;
+                [loop] for(int i=0;i<count;i++)
+                {
+                    float u=(i+0.5)/count;
+                    float phi=6.283185307*frac((i+0.5)*0.61803398875);
+                    float3 d=t*cos(phi)*sqrt(u)+b*sin(phi)*sqrt(u)+n*sqrt(1-u);
+                    sum+=CaptureRadiance(p,d)-SkyRadiance(d);
+                }
+                return sum/count;
             }
             TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
@@ -184,7 +216,7 @@ Shader "Hidden/BURP-E/Reflections"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
                 float2 uv = input.texcoord;
                 float4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
-                bool debug = _BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5 || _BurpeDebugSource > 0.5;
+                bool debug = _BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5 || _BurpeDebugSource > 0.5 || _BurpeIrradianceDebug > 0.5;
                 float depth = SampleSceneDepth(uv);
                 if (IsSky(depth)) return debug ? half4(0,0,0,1) : baseColor;
                 float4 g2 = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv);
@@ -214,10 +246,16 @@ Shader "Hidden/BURP-E/Reflections"
                 if (dot(n,n)<0.1) return debug ? half4(0,0,0,1) : baseColor;
                 n = normalize(n);
                 if (_BurpeDebugMaterial > 2.5 && _BurpeDebugMaterial < 3.5) return half4(n*0.5+0.5,1);
-                // A cleared GBuffer or a material whose packed specular is disabled is not a valid receiver.
-                if (max(g1.r,max(g1.g,g1.b)) < 0.0001 || g1.a <= 0.0001)
-                    return debug ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv,depth);
+                float3 diffuse = (flags&8u)!=0u ? g0.rgb*(1-max(f0.r,max(f0.g,f0.b))) : g0.rgb*(1-saturate(g1.r));
+                float3 irradianceDelta=0;
+                if ((_BurpeIrradianceStrength>0 || _BurpeIrradianceDebug>0.5) && InCapture(p))
+                    irradianceDelta=LocalIrradiance(p,n);
+                if (_BurpeIrradianceDebug>0.5) return half4(max(0,irradianceDelta),1);
+                float3 diffuseCorrection=diffuse*irradianceDelta*_BurpeIrradianceStrength*g1.a;
+                // A cleared GBuffer or a material whose packed specular is disabled is not a valid specular receiver.
+                if (max(g1.r,max(g1.g,g1.b)) < 0.0001 || g1.a <= 0.0001)
+                    return debug ? half4(0,0,0,1) : half4(max(0,baseColor.rgb+diffuseCorrection),baseColor.a);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 if (dot(n,v) <= 0) return debug ? half4(0,0,0,1) : baseColor;
                 float3 origin = p+n*max(0.005,min(0.025,EyeDepthAt(uv,depth)*0.002));
@@ -259,7 +297,7 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebug > 0.5) return half4((screenHits/count).xxx,1);
                 if (_BurpeDebugSource > 0.5) return half4(captureHits/count,screenHits/count,worldHits/count,1);
                 if (_BurpeDebugMaterial > 5.5) return half4(abs(correction/count),1);
-                return half4(max(0,baseColor.rgb+correction/count*_BurpeSettings.x*g1.a),baseColor.a);
+                return half4(max(0,baseColor.rgb+diffuseCorrection+correction/count*_BurpeSettings.x*g1.a),baseColor.a);
             }
             ENDHLSL
         }
