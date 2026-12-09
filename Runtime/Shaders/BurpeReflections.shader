@@ -17,6 +17,9 @@ Shader "Hidden/BURP-E/Reflections"
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             float4 _BurpeSettings;
             float _BurpeDebug;
+            float _BurpeMinSmoothness, _BurpeDebugSmoothness;
+            TEXTURE2D_X(_BurpeG1);
+            TEXTURE2D_X(_BurpeG2);
 
             bool IsSky(float depth)
             {
@@ -42,6 +45,13 @@ Shader "Hidden/BURP-E/Reflections"
                 half4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
                 float depth = SampleSceneDepth(uv);
                 if (IsSky(depth)) return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
+                float smoothness = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv).a;
+                float3 packedSpec = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv).rgb;
+                float reflectivity = saturate(max(packedSpec.r, max(packedSpec.g, packedSpec.b)));
+                if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
+                float materialWeight = smoothstep(_BurpeMinSmoothness, min(1.001, _BurpeMinSmoothness + 0.15), smoothness);
+                if (materialWeight <= 0 || reflectivity <= 0.0001)
+                    return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
                 float3 n = normalize(SampleSceneNormals(uv));
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
@@ -103,9 +113,9 @@ Shader "Hidden/BURP-E/Reflections"
                 if (hit == 0) return baseColor;
                 float2 edge = min(hitUV, 1 - hitUV);
                 float fade = saturate(min(edge.x, edge.y) * 12);
-                float fresnel = 0.04 + 0.96 * pow(1 - saturate(dot(n,v)), 5);
+                float fresnel = reflectivity + (1 - reflectivity) * pow(1 - saturate(dot(n,v)), 5);
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
-                return half4(lerp(baseColor.rgb, reflected, saturate(_BurpeSettings.x * fresnel * fade)), baseColor.a);
+                return half4(lerp(baseColor.rgb, reflected, saturate(_BurpeSettings.x * fresnel * fade * materialWeight)), baseColor.a);
             }
             ENDHLSL
         }
