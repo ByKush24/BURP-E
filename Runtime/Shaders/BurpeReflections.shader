@@ -18,6 +18,7 @@ Shader "Hidden/BURP-E/Reflections"
             float4 _BurpeSettings;
             float _BurpeDebug;
             float _BurpeMinSmoothness, _BurpeDebugSmoothness;
+            TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
             TEXTURE2D_X(_BurpeG2);
 
@@ -46,8 +47,13 @@ Shader "Hidden/BURP-E/Reflections"
                 float depth = SampleSceneDepth(uv);
                 if (IsSky(depth)) return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float smoothness = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv).a;
-                float3 packedSpec = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv).rgb;
-                float reflectivity = saturate(max(packedSpec.r, max(packedSpec.g, packedSpec.b)));
+                float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
+                float4 g1 = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv);
+                uint flags = (uint)round(g0.a * 255.0);
+                float metallic = saturate((g1.r - 0.04) / 0.96);
+                float3 f0 = (flags & 8u) != 0u ? g1.rgb : lerp(0.04.xxx, g0.rgb, metallic);
+                float reflectivity = max(f0.r,max(f0.g,f0.b));
+                if ((flags & 2u) != 0u) reflectivity = 0;
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
                 float materialWeight = smoothstep(_BurpeMinSmoothness, min(1.001, _BurpeMinSmoothness + 0.15), smoothness);
                 if (materialWeight <= 0 || reflectivity <= 0.0001)
@@ -113,9 +119,19 @@ Shader "Hidden/BURP-E/Reflections"
                 if (hit == 0) return baseColor;
                 float2 edge = min(hitUV, 1 - hitUV);
                 float fade = saturate(min(edge.x, edge.y) * 12);
-                float fresnel = reflectivity + (1 - reflectivity) * pow(1 - saturate(dot(n,v)), 5);
+                float3 fresnel = f0 + (1 - f0) * pow(1 - saturate(dot(n,v)), 5);
+                float roughness = 1-smoothness;
+                float2 radius = roughness*roughness*12.0/_ScaledScreenParams.xy;
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
-                return half4(lerp(baseColor.rgb, reflected, saturate(_BurpeSettings.x * fresnel * fade * materialWeight)), baseColor.a);
+                if (roughness > 0.08)
+                {
+                    reflected *= 0.4;
+                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV+float2(radius.x,0))).rgb;
+                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV-float2(radius.x,0))).rgb;
+                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV+float2(0,radius.y))).rgb;
+                    reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV-float2(0,radius.y))).rgb;
+                }
+                return half4(lerp(baseColor.rgb, reflected, saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a)), baseColor.a);
             }
             ENDHLSL
         }
