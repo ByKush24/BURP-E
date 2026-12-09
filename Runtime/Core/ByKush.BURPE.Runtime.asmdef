@@ -1,0 +1,9 @@
+{
+  "name": "ByKush.BURPE.Runtime",
+  "rootNamespace": "ByKush.BURPE",
+  "references": [
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
+  ],
+  "autoReferenced": true
+}
