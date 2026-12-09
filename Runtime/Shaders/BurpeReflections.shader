@@ -39,6 +39,13 @@ Shader "Hidden/BURP-E/Reflections"
                 return ComputeWorldSpacePosition(uv, depth, UNITY_MATRIX_I_VP);
             }
 
+            float EyeDepthAt(float2 uv, float depth)
+            {
+                if (unity_OrthoParams.w > 0.5)
+                    return -TransformWorldToView(WorldAt(uv, depth)).z;
+                return LinearEyeDepth(depth, _ZBufferParams);
+            }
+
             half4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
@@ -72,7 +79,7 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebugMaterial > 2.5) return half4(n*0.5+0.5,1);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 float3 ray = reflect(-v, n);
-                float3 origin = p + n * max(0.005, min(0.025, LinearEyeDepth(depth, _ZBufferParams) * 0.002));
+                float3 origin = p + n * max(0.005, min(0.025, EyeDepthAt(uv, depth) * 0.002));
                 float3 endPoint = origin + ray * _BurpeSettings.z;
                 float3 a = TransformWorldToView(origin);
                 float3 b = TransformWorldToView(endPoint);
@@ -106,7 +113,7 @@ Shader "Hidden/BURP-E/Reflections"
                     float sd = SampleSceneDepth(suv);
                     if (IsSky(sd)) { front=false; prevT=t; continue; }
                     float rz = lerp(za,zb,t)/lerp(ka,kb,t);
-                    float delta = rz - LinearEyeDepth(sd, _ZBufferParams);
+                    float delta = rz - EyeDepthAt(suv, sd);
                     if (delta < 0) front=true;
                     else if (front)
                     {
@@ -117,13 +124,13 @@ Shader "Hidden/BURP-E/Reflections"
                             float2 mu=lerp(ua,ub,m);
                             float md=SampleSceneDepth(mu);
                             float mz=lerp(za,zb,m)/lerp(ka,kb,m);
-                            if(IsSky(md) || mz-LinearEyeDepth(md, _ZBufferParams)<0) lo=m;
+                            if(IsSky(md) || mz-EyeDepthAt(mu, md)<0) lo=m;
                             else hi=m;
                         }
                         float2 hu=lerp(ua,ub,hi);
                         float hd=SampleSceneDepth(hu);
                         float hz=lerp(za,zb,hi)/lerp(ka,kb,hi);
-                        float error=hz-LinearEyeDepth(hd, _ZBufferParams);
+                        float error=hz-EyeDepthAt(hu, hd);
                         if(!IsSky(hd) && error>=0 && error<_BurpeSettings.w &&
                            length((hu-uv)*_ScaledScreenParams.xy)>2.0)
                         { hitUV=hu; hit=1; hitError=error; break; }
@@ -143,14 +150,14 @@ Shader "Hidden/BURP-E/Reflections"
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
                 if (roughness > 0.08)
                 {
-                    float centerDepth = LinearEyeDepth(SampleSceneDepth(hitUV),_ZBufferParams);
+                    float centerDepth = EyeDepthAt(hitUV, SampleSceneDepth(hitUV));
                     float weight = 1;
                     [unroll] for(int k=0;k<4;k++)
                     {
                         float2 axis = k<2 ? float2(radius.x,0) : float2(0,radius.y);
                         float2 tap = saturate(hitUV + axis*((k%2)==0?1:-1));
                         float td = SampleSceneDepth(tap);
-                        float dz = abs(LinearEyeDepth(td,_ZBufferParams)-centerDepth);
+                        float dz = abs(EyeDepthAt(tap, td)-centerDepth);
                         float w = IsSky(td)?0:exp2(-dz/max(0.02,centerDepth*0.025));
                         reflected += SAMPLE_TEXTURE2D_X(_BlitTexture,sampler_LinearClamp,tap).rgb*w;
                         weight += w;
