@@ -1,0 +1,7 @@
+{
+  "name": "ByKush.BURPE.Editor",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}
