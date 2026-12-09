@@ -13,7 +13,7 @@ namespace ByKush.BURPE
         {
             public Vector3 A,B,C,NA,NB,NC;
             public Vector2 UA,UB,UC;
-            public int Material;
+            public int Material,Owner;
             public Vector3 Min => Vector3.Min(A,Vector3.Min(B,C));
             public Vector3 Max => Vector3.Max(A,Vector3.Max(B,C));
             public Vector3 Center => (A+B+C)/3;
@@ -185,6 +185,8 @@ namespace ByKush.BURPE
             var triangles=new List<Triangle>();
             var table=new MaterialTable();
             var skipped=new List<string>();
+            var sourceRenderers=new List<MeshRenderer>();
+            var sourceMatrices=new List<Matrix4x4>();
             int included=0;
             Texture2DArray maps=null; BurpeWorldAsset asset=null; string assetPath=null;
             bool assetCreated=false;
@@ -223,7 +225,7 @@ namespace ByKush.BURPE
                             var cross=Vector3.Cross(q-p,z-p);
                             if(cross.sqrMagnitude<1e-16f) continue;
                             var face=cross.normalized;
-                            var tri=new Triangle{A=p,B=q,C=z,Material=material,
+                            var tri=new Triangle{A=p,B=q,C=z,Material=material,Owner=sourceRenderers.Count,
                                 NA=normals.Length==vertices.Length?normalMatrix.MultiplyVector(normals[a]).normalized:face,
                                 NB=normals.Length==vertices.Length?normalMatrix.MultiplyVector(normals[b]).normalized:face,
                                 NC=normals.Length==vertices.Length?normalMatrix.MultiplyVector(normals[c]).normalized:face,
@@ -236,7 +238,7 @@ namespace ByKush.BURPE
                         }
                         includedRenderer=true;
                     }
-                    if(includedRenderer) included++;
+                    if(includedRenderer){included++;sourceRenderers.Add(renderer);sourceMatrices.Add(transform);}
                 }
                 if(triangles.Count==0) throw new InvalidOperationException("No supported opaque mesh triangles found.");
                 var sorted=triangles.ToArray();
@@ -249,10 +251,10 @@ namespace ByKush.BURPE
                 var packedTriangles=new List<Vector4>(sorted.Length*8);
                 foreach(var t in sorted)
                 {
-                    packedTriangles.Add(V(t.A,t.Material));packedTriangles.Add(V(t.B));packedTriangles.Add(V(t.C));
+                    packedTriangles.Add(V(t.A,t.Material));packedTriangles.Add(V(t.B,t.Owner));packedTriangles.Add(V(t.C));
                     packedTriangles.Add(V(t.NA));packedTriangles.Add(V(t.NB));packedTriangles.Add(V(t.NC));
                     packedTriangles.Add(new Vector4(t.UA.x,t.UA.y,t.UB.x,t.UB.y));
-                    packedTriangles.Add(new Vector4(t.UC.x,t.UC.y,0,0));
+                    packedTriangles.Add(new Vector4(t.UC.x,t.UC.y,0,1));
                 }
                 maps=table.CreateMaps(scene.MapResolution);
                 string report=$"{included} renderers, {sorted.Length} triangles, {nodes.Count} BVH nodes, {table.Data.Count/12} materials, {table.Textures.Count} texture maps. CPU BVH validation passed.\nSkipped submeshes: {skipped.Count}\n"+string.Join("\n",skipped);
@@ -262,7 +264,7 @@ namespace ByKush.BURPE
                 AssetDatabase.CreateAsset(asset,assetPath);assetCreated=true;
                 AssetDatabase.AddObjectToAsset(maps,asset);
                 EditorUtility.SetDirty(asset);AssetDatabase.SaveAssets();
-                Undo.RecordObject(scene,"Assign BURP-E baked world");scene.SetBakedScene(asset);
+                Undo.RecordObject(scene,"Assign BURP-E baked world");scene.SetBakedScene(asset,sourceRenderers.ToArray(),sourceMatrices.ToArray());
                 EditorUtility.SetDirty(scene);EditorSceneManager.MarkSceneDirty(scene.gameObject.scene);
                 Debug.Log("BURP-E world bake: "+report,scene);
             }
@@ -348,7 +350,7 @@ namespace ByKush.BURPE
             DrawDefaultInspector();
             var scene=(BurpeWorldScene)target;
             if(scene.BakedScene)EditorGUILayout.HelpBox(scene.BakedScene.Report,MessageType.Info);
-            EditorGUILayout.HelpBox("World-space snapshot: bake after geometry or material changes. Exclude moving player/weapon layers.",MessageType.Info);
+            EditorGUILayout.HelpBox("Rigid renderer transforms and visibility refit automatically. Rebake mesh/material changes or new renderers. Exclude first-person-only layers.",MessageType.Info);
             using(new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode))
                 if(GUILayout.Button("Bake World Geometry"))BurpeWorldBaker.Bake(scene);
         }
