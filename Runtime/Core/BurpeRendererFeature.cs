@@ -35,7 +35,7 @@ namespace ByKush.BURPE
                 var shared = frameData.Create<BurpeFrameResources>();
                 shared.Color = resources.activeColorTexture;
                 shared.Depth = resources.activeDepthTexture;
-                shared.CameraId = camera.camera.GetInstanceID();
+                shared.Camera = camera.camera;
                 shared.Width = camera.cameraTargetDescriptor.width;
                 shared.Height = camera.cameraTargetDescriptor.height;
                 // No GPU pass is recorded until a consumer needs one.
