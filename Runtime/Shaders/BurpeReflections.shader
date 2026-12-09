@@ -18,6 +18,32 @@ Shader "Hidden/BURP-E/Reflections"
             float4 _BurpeSettings;
             float _BurpeDebug;
             float _BurpeMinSmoothness, _BurpeDebugSmoothness, _BurpeDebugMaterial;
+            int _BurpeProxyCount;
+            float _BurpeScreenSpace, _BurpeDebugSource;
+            float4 _BurpeProxyCenters[16], _BurpeProxyExtents[16], _BurpeProxyRadiance[16];
+            bool TraceWorld(float3 origin, float3 ray, out float3 radiance)
+            {
+                float nearest = _BurpeSettings.z;
+                bool found = false;
+                radiance = 0;
+                float3 inv = (step(0,ray)*2-1)/max(abs(ray),1e-6);
+                [loop] for(int i=0;i<_BurpeProxyCount;i++)
+                {
+                    float3 c = _BurpeProxyCenters[i].xyz;
+                    float3 e = _BurpeProxyExtents[i].xyz;
+                    float3 a = (c-e-origin)*inv, b = (c+e-origin)*inv;
+                    float3 lo = min(a,b), hi = max(a,b);
+                    float enter = max(lo.x,max(lo.y,lo.z));
+                    float leave = min(hi.x,min(hi.y,hi.z));
+                    if(enter > 0.01 && leave >= enter && enter < nearest)
+                    {
+                        nearest = enter;
+                        radiance = _BurpeProxyRadiance[i].rgb;
+                        found = true;
+                    }
+                }
+                return found;
+            }
             TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
             TEXTURE2D_X(_BurpeG2);
@@ -94,7 +120,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 boundary = lerp(float2(0.001,0.001),float2(0.999,0.999),step(0,dir));
                 float2 limit = (boundary-ua)/(dir + (step(0,dir)*2-1)*1e-6);
                 float endT = saturate(min(limit.x,limit.y));
-                if (endT <= 0.0001) return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
+                if (endT <= 0.0001) endT = 0;
                 float2 span = dir*endT*_ScaledScreenParams.xy;
                 float pixels = max(abs(span.x),abs(span.y));
                 float count = min(_BurpeSettings.y, max(1.0, ceil(pixels/2.0)));
@@ -105,7 +131,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float prevT = 0;
                 float hitError = 0;
                 bool front = false;
-                [loop] for (int i=1; i <= (int)count; ++i)
+                [loop] for (int i=1; i <= (int)count && _BurpeScreenSpace > 0.5 && endT > 0.0001; ++i)
                 {
                     float t = endT*i/count;
                     float2 suv = lerp(ua,ub,t);
@@ -139,7 +165,16 @@ Shader "Hidden/BURP-E/Reflections"
                     prevT=t;
                 }
                 if (_BurpeDebug > 0.5) return half4(hit, hit, hit, 1);
-                if (hit == 0) return baseColor;
+                if (hit == 0)
+                {
+                    float3 worldRadiance;
+                    bool worldHit = TraceWorld(origin,ray,worldRadiance);
+                    if (_BurpeDebugSource > 0.5) return worldHit ? half4(0,0.6,1,1) : half4(0,0,0,1);
+                    if (!worldHit) return baseColor;
+                    float3 worldFresnel = saturate(f0)+(1-saturate(f0))*pow(1-saturate(dot(n,v)),5);
+                    return half4(baseColor.rgb + worldRadiance * saturate(_BurpeSettings.x*worldFresnel*materialWeight*g1.a),baseColor.a);
+                }
+                if (_BurpeDebugSource > 0.5) return half4(0,1,0,1);
                 float2 edge = min(hitUV, 1 - hitUV);
                 float fade = saturate(min(edge.x, edge.y) * 12) * saturate(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y))*12);
                 float3 fresnel = saturate(f0) + (1 - saturate(f0)) * pow(1 - saturate(dot(n,v)), 5);
