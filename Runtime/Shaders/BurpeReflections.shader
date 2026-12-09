@@ -13,7 +13,7 @@ Shader "Hidden/BURP-E/Reflections"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareNormalsTexture.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Packing.hlsl"
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             float4 _BurpeSettings;
             float _BurpeDebug;
@@ -46,7 +46,8 @@ Shader "Hidden/BURP-E/Reflections"
                 half4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
                 float depth = SampleSceneDepth(uv);
                 if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5) ? half4(0,0,0,1) : baseColor;
-                float smoothness = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv).a;
+                float4 g2 = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv);
+                float smoothness = saturate(g2.a);
                 float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
                 float4 g1 = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv);
                 uint flags = (uint)round(g0.a * 255.0);
@@ -59,10 +60,16 @@ Shader "Hidden/BURP-E/Reflections"
                 if (materialWeight <= 0 || reflectivity <= 0.0001)
                     return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
-                float3 n = normalize(SampleSceneNormals(uv));
+                float3 n;
+                #if defined(_GBUFFER_NORMALS_OCT)
+                    n = UnpackNormalOctQuadEncode(Unpack888ToFloat2(g2.rgb) * 2.0 - 1.0);
+                #else
+                    n = g2.rgb;
+                #endif
+                n = normalize(n);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 float3 ray = reflect(-v, n);
-                float3 origin = p + n * 0.025;
+                float3 origin = p + n * max(0.005, min(0.025, LinearEyeDepth(depth, _ZBufferParams) * 0.002));
                 float3 endPoint = origin + ray * _BurpeSettings.z;
                 float3 a = TransformWorldToView(origin);
                 float3 b = TransformWorldToView(endPoint);
@@ -120,6 +127,8 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 edge = min(hitUV, 1 - hitUV);
                 float fade = saturate(min(edge.x, edge.y) * 12) * saturate(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y))*12);
                 float3 fresnel = saturate(f0) + (1 - saturate(f0)) * pow(1 - saturate(dot(n,v)), 5);
+                // Add a screen-space specular contribution without attenuating direct or diffuse lighting.
+                // Probe replacement requires a separately available indirect specular term.
                 float roughness = 1-smoothness;
                 float2 radius = roughness*roughness*12.0/_ScaledScreenParams.xy;
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
@@ -131,7 +140,7 @@ Shader "Hidden/BURP-E/Reflections"
                     reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV+float2(0,radius.y))).rgb;
                     reflected += 0.15 * SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, saturate(hitUV-float2(0,radius.y))).rgb;
                 }
-                return half4(lerp(baseColor.rgb, reflected, saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a)), baseColor.a);
+                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * fresnel * fade * materialWeight * g1.a), baseColor.a);
             }
             ENDHLSL
         }
