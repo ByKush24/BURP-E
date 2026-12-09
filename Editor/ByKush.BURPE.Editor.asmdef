@@ -3,5 +3,8 @@
   "includePlatforms": [
     "Editor"
   ],
-  "autoReferenced": true
+  "autoReferenced": true,
+  "references": [
+    "ByKush.BURPE.Runtime"
+  ]
 }
