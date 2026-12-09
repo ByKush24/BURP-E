@@ -22,6 +22,7 @@ float4 WorldMap(float index,float2 uv,float4 st,float lod)
 }
 bool BoxHit(float3 p,float3 d,float3 lo,float3 hi,float maxT)
 {
+    if(any(lo>hi))return false;
     float nearT=0,farT=maxT;
     [unroll] for(int a=0;a<3;a++)
     {
@@ -39,6 +40,8 @@ bool BoxHit(float3 p,float3 d,float3 lo,float3 hi,float maxT)
 bool TriangleHit(int idx,float3 p,float3 d,float tMin,float tMax,out float distance,out float2 bary)
 {
     int i=idx*8;
+    distance=0;bary=0;
+    if(_BurpeTriangles[i+7].w<.5)return false;
     float3 a=_BurpeTriangles[i].xyz,b=_BurpeTriangles[i+1].xyz,c=_BurpeTriangles[i+2].xyz;
     float3 e1=b-a,e2=c-a,h=cross(d,e2);
     float det=dot(e1,h);distance=0;bary=0;
