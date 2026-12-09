@@ -14,6 +14,8 @@ namespace ByKush.BURPE
         [SerializeField, Min(0.1f)] private float distance = 20f;
         [SerializeField, Min(0.01f)] private float thickness = 0.2f;
         [SerializeField] private bool debugHits;
+        [SerializeField, Range(0, 1)] private float minimumSmoothness = 0.5f;
+        [SerializeField] private bool debugSmoothness;
         private Material material;
         private ReflectionPass pass;
 
@@ -28,12 +30,14 @@ namespace ByKush.BURPE
 
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData data)
         {
-            if (material == null || pass == null || (intensity <= 0 && !debugHits)) return;
+            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness)) return;
             if (data.cameraData.renderType != CameraRenderType.Base) return;
             if (data.cameraData.cameraType != CameraType.Game && data.cameraData.cameraType != CameraType.SceneView) return;
             material.SetVector("_BurpeSettings", new Vector4(intensity, steps, distance, thickness));
             material.SetFloat("_BurpeDebug", debugHits ? 1 : 0);
             pass.Material = material;
+            pass.MinimumSmoothness = minimumSmoothness;
+            pass.DebugSmoothness = debugSmoothness;
             renderer.EnqueuePass(pass);
         }
 
@@ -46,9 +50,14 @@ namespace ByKush.BURPE
         private sealed class ReflectionPass : ScriptableRenderPass
         {
             public Material Material;
+            public float MinimumSmoothness;
+            public bool DebugSmoothness;
             private sealed class PassData
             {
                 public TextureHandle Source;
+                public TextureHandle G1, G2;
+                public float MinimumSmoothness;
+                public bool DebugSmoothness;
                 public Material Material;
             }
 
@@ -57,6 +66,8 @@ namespace ByKush.BURPE
                 var resources = frame.Get<UniversalResourceData>();
                 if (resources.isActiveTargetBackBuffer || !resources.cameraDepthTexture.IsValid() ||
                     !resources.cameraNormalsTexture.IsValid()) return;
+                var gb = resources.gBuffer;
+                if (gb == null || gb.Length < 3 || !gb[1].IsValid() || !gb[2].IsValid()) return;
                 var source = resources.activeColorTexture;
                 var desc = graph.GetTextureDesc(source);
                 desc.name = "_BurpeReflectionComposite";
@@ -67,13 +78,25 @@ namespace ByKush.BURPE
                 using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E SSR prototype", out var data))
                 {
                     data.Source = source;
+                    data.G1 = gb[1]; data.G2 = gb[2];
+                    data.MinimumSmoothness = MinimumSmoothness;
+                    data.DebugSmoothness = DebugSmoothness;
+                    builder.UseTexture(data.G1, AccessFlags.Read);
+                    builder.UseTexture(data.G2, AccessFlags.Read);
+                    builder.AllowGlobalStateModification(true);
                     data.Material = Material;
                     builder.UseTexture(source, AccessFlags.Read);
                     builder.UseTexture(resources.cameraDepthTexture, AccessFlags.Read);
                     builder.UseTexture(resources.cameraNormalsTexture, AccessFlags.Read);
                     builder.SetRenderAttachment(destination, 0, AccessFlags.Write);
                     builder.SetRenderFunc((PassData d, RasterGraphContext ctx) =>
-                        Blitter.BlitTexture(ctx.cmd, d.Source, new Vector4(1, 1, 0, 0), d.Material, 0));
+                        {
+                            ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG1"), d.G1);
+                            ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG2"), d.G2);
+                            d.Material.SetFloat("_BurpeMinSmoothness", d.MinimumSmoothness);
+                            d.Material.SetFloat("_BurpeDebugSmoothness", d.DebugSmoothness ? 1 : 0);
+                            Blitter.BlitTexture(ctx.cmd, d.Source, new Vector4(1, 1, 0, 0), d.Material, 0);
+                        });
                 }
                 resources.cameraColor = destination;
             }
