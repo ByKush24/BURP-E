@@ -1,18 +1,25 @@
 # BURP-E
-ByKush's Universal Render Pipeline Extension - modular real-time rendering for Unity URP.
+ByKush's Universal Render Pipeline Extension.
 
-## 0.3.0 integration preview
-Target: Unity 6000.6 / URP 17.6, Deferred / Deferred+. Install via https://github.com/ByKush24/BURP-E.git.
+## 0.4.0 - world lighting rebuild
+Target: Unity 6000.6 / URP 17.6, desktop Deferred+ with reflection probe blending. OpenPBR is unchanged. The old 0.3.1 reflection backend is archived in archive/0.3.1-reflections, not used by the new renderer.
 
-### Hybrid specular
-The renderer feature integrates multiple GGX visible-normal reflection directions with correlated Smith masking and Schlick Fresnel. Each direction resolves a screen-space hit, optional analytic box hit, or the existing environment contribution. Misses remain in the sample denominator. Environment Relative Resolve subtracts a captured reference from resolved directions to reduce double counting; the selected camera-local probe or sky is an approximation of URP's per-object/clustered probe lighting, not an exact separately stored specular buffer. Disable the option to compare additive behavior.
+### Setup
+1. Install/update the Git package. Enable the existing BURP-E reflections renderer feature.
+2. In a scene, use Tools > BURP-E > Create World Lighting Scene, then Bake World Geometry. Exclude player-only layers before baking. Alternatively, Create World Lighting Test Scene creates an isolated mirror/cubes/roughness-ramp scene and bakes it.
+3. Keep World Tracing enabled and Screen Refinement disabled. Set Debug View to World Albedo or World Radiance to verify off-screen geometry without SSR or history.
+4. Set Debug View to Off for the native-probe-relative reflection composite. Enable Screen Refinement only after checking the world result. Reflection Source: blue world, green screen, red unresolved/native environment; mixed blue/green indicates refinement of the same hit.
+5. Diffuse Irradiance visualizes single-bounce world-space transport. Enable Sky Only Diffuse Replacement only when the scene uses ambient/sky lighting without baked GI or APV.
 
-Start with Rays Per Pixel = 4, Steps = 24. Increase to 8 or 16 for quality comparisons. Debug Reflection Source encodes capture/reference coverage in red, screen hits in green and analytic world hits in blue. Material Debug includes Roughness, Roughness Bands and Reflection Correction.
+### Architecture
+- Editor-baked triangle BVH with UVs, material texture array, alpha-tested surfaces and nearest-hit validation against brute force. Actual triangle intersections, not boxes or cubemap proxies.
+- Runtime refit for existing rigid mesh transforms and renderer visibility, plus history invalidation.
+- Shared world hit shading using GGX, diffuse response, scene lights, shadow rays and sky/ambient.
+- Optional perspective-correct screen DDA with geometric hit validation and one shared world/screen hit decision.
+- Roughness-driven GGX VNDF rays, separate signed indirect buffer and per-camera motion/depth/normal/roughness-aware history.
+- Native URP GBuffer decoding and clustered probe reference instead of additive duplicate environment reflections.
 
-### World-space captured radiance and diffuse irradiance
-Use Tools > BURP-E > Create Realtime Radiance Volume (or an existing active reflection probe with a populated texture). Place and size it around the test area and camera. The feature selects a containing probe by importance and distance, or uses Unity's sky reflection if none exists. Reflection probe capture includes off-screen rendered geometry and texture lighting; box projection approximates parallax. The local diffuse mode cosine-integrates the capture minus the sky reference and applies the result to diffuse material response. Enable Local Diffuse Irradiance and use Debug Irradiance to isolate its positive component. It is optional because existing baked GI or APV may already include local bounce.
+### Validation and scope
+The world baker contains a CPU nearest-hit comparison against brute force that runs on each bake. Unity compilation, GPU traversal parity, visual quality and GPU timings have not yet been verified. First reference implementation uses a CPU-built/refitted BVH and GPU traversal, not a production-scale acceleration structure. Rebake after changing mesh/material contents or adding objects. Skinned geometry, terrain, exact baked-lighting reconstruction, multi-bounce GI, Hi-Z SSR and full production denoising are not yet implemented. Unsupported materials are reported. No valid bake leaves native URP unchanged. The default composition is restricted to compatible specular-workflow Lit receivers; standard metallic URP Lit is opt-in. See [research and acceptance gates](Documentation~/LightingRebuild.md).
 
-This is probe-based scene radiance, not a mesh BVH, and does not solve multi-bounce GI or per-pixel probe blending. Manual world proxies remain available for analytical intersections. Full-resolution multi-ray integration has not been benchmarked or compiled in Unity by the authoring agent; no temporal reprojection yet.
-
-## Credit
 ByKush24. Apache-2.0.
