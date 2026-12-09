@@ -138,7 +138,7 @@ namespace ByKush.BURPE
             private sealed class PassData
             {
                 public TextureHandle Source;
-                public TextureHandle G0, G1, G2;
+                public TextureHandle G0, G1, G2, Correction;
                 public float MinimumSmoothness;
                 public bool DebugSmoothness;
                 public Material Material;
@@ -157,7 +157,10 @@ namespace ByKush.BURPE
                 desc.msaaSamples = MSAASamples.None;
                 desc.depthBufferBits = DepthBits.None;
                 var destination = graph.CreateTexture(desc);
-                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Hybrid Reflections", out var data))
+                desc.name = "_BurpeSignedIndirect";
+                desc.colorFormat = UnityEngine.Experimental.Rendering.GraphicsFormat.R16G16B16A16_SFloat;
+                var correction = graph.CreateTexture(desc);
+                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Trace Indirect", out var data))
                 {
                     data.Source = source;
                     data.G0 = gb[0]; data.G1 = gb[1]; data.G2 = gb[2];
@@ -170,7 +173,7 @@ namespace ByKush.BURPE
                     data.Material = Material;
                     builder.UseTexture(source, AccessFlags.Read);
                     builder.UseTexture(resources.cameraDepthTexture, AccessFlags.Read);
-                    builder.SetRenderAttachment(destination, 0, AccessFlags.Write);
+                    builder.SetRenderAttachment(correction, 0, AccessFlags.Write);
                     builder.SetRenderFunc((PassData d, RasterGraphContext ctx) =>
                         {
                             ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG0"), d.G0);
@@ -180,6 +183,29 @@ namespace ByKush.BURPE
                             d.Material.SetFloat("_BurpeDebugSmoothness", d.DebugSmoothness ? 1 : 0);
                             Blitter.BlitTexture(ctx.cmd, d.Source, new Vector4(1, 1, 0, 0), d.Material, 0);
                         });
+                }
+                using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E Reconstruct Indirect", out var data))
+                {
+                    data.Source = source;
+                    data.Correction = correction;
+                    data.G0=gb[0]; data.G1=gb[1]; data.G2=gb[2];
+                    data.Material=Material;
+                    builder.UseTexture(source,AccessFlags.Read);
+                    builder.UseTexture(correction,AccessFlags.Read);
+                    builder.UseTexture(data.G0,AccessFlags.Read);
+                    builder.UseTexture(data.G1,AccessFlags.Read);
+                    builder.UseTexture(data.G2,AccessFlags.Read);
+                    builder.UseTexture(resources.cameraDepthTexture,AccessFlags.Read);
+                    builder.AllowGlobalStateModification(true);
+                    builder.SetRenderAttachment(destination,0,AccessFlags.Write);
+                    builder.SetRenderFunc((PassData d,RasterGraphContext ctx)=>
+                    {
+                        ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG0"),d.G0);
+                        ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG1"),d.G1);
+                        ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG2"),d.G2);
+                        ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeCorrection"),d.Correction);
+                        Blitter.BlitTexture(ctx.cmd,d.Source,new Vector4(1,1,0,0),d.Material,1);
+                    });
                 }
                 resources.cameraColor = destination;
             }
