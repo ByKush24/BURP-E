@@ -45,7 +45,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 uv = input.texcoord;
                 half4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
                 float depth = SampleSceneDepth(uv);
-                if (IsSky(depth)) return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
+                if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5) ? half4(0,0,0,1) : baseColor;
                 float smoothness = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv).a;
                 float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
                 float4 g1 = SAMPLE_TEXTURE2D_X(_BurpeG1, sampler_PointClamp, uv);
@@ -55,7 +55,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float reflectivity = max(f0.r,max(f0.g,f0.b));
                 if ((flags & 2u) != 0u) reflectivity = 0;
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
-                float materialWeight = smoothstep(_BurpeMinSmoothness, min(1.001, _BurpeMinSmoothness + 0.15), smoothness);
+                float materialWeight = smoothstep(0.0, max(0.05, _BurpeMinSmoothness), smoothness);
                 if (materialWeight <= 0 || reflectivity <= 0.0001)
                     return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
@@ -118,8 +118,8 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebug > 0.5) return half4(hit, hit, hit, 1);
                 if (hit == 0) return baseColor;
                 float2 edge = min(hitUV, 1 - hitUV);
-                float fade = saturate(min(edge.x, edge.y) * 12);
-                float3 fresnel = f0 + (1 - f0) * pow(1 - saturate(dot(n,v)), 5);
+                float fade = saturate(min(edge.x, edge.y) * 12) * saturate(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y))*12);
+                float3 fresnel = saturate(f0) + (1 - saturate(f0)) * pow(1 - saturate(dot(n,v)), 5);
                 float roughness = 1-smoothness;
                 float2 radius = roughness*roughness*12.0/_ScaledScreenParams.xy;
                 half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
