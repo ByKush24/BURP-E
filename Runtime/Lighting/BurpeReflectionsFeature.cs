@@ -16,6 +16,8 @@ namespace ByKush.BURPE
         [SerializeField] private bool debugHits;
         [SerializeField, Range(0, 1)] private float minimumSmoothness = 0.5f;
         [SerializeField] private bool debugSmoothness;
+        private enum MaterialDebug { Off, Reflectance, Occlusion, Normals }
+        [SerializeField] private MaterialDebug materialDebug;
         private Material material;
         private ReflectionPass pass;
 
@@ -30,11 +32,12 @@ namespace ByKush.BURPE
 
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData data)
         {
-            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness)) return;
+            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness && materialDebug == MaterialDebug.Off)) return;
             if (data.cameraData.renderType != CameraRenderType.Base) return;
             if (data.cameraData.cameraType != CameraType.Game && data.cameraData.cameraType != CameraType.SceneView) return;
             material.SetVector("_BurpeSettings", new Vector4(intensity, steps, distance, thickness));
             material.SetFloat("_BurpeDebug", debugHits ? 1 : 0);
+            material.SetFloat("_BurpeDebugMaterial", (float)materialDebug);
             pass.Material = material;
             pass.MinimumSmoothness = minimumSmoothness;
             pass.DebugSmoothness = debugSmoothness;
