@@ -112,7 +112,7 @@ WorldSurface EvaluateWorldSurface(WorldHit hit,float3 origin,float3 direction,fl
         r=channels.w>0.5?1-raw*(1-params0.z):lerp(raw,1-raw,channels.z);
     }
     s.roughness=saturate(r);
-    s.f0=spec.w>0.5?saturate(spec.rgb*metal.rgb):lerp((params1.x*params1.y).xxx,saturate(s.albedo),s.metallic);
+    s.f0=spec.w>0.5?saturate(indices.y>=0?metal.rgb:spec.rgb):lerp((params1.x*params1.y).xxx,saturate(s.albedo),s.metallic);
     s.emission=_BurpeMaterials[m+1].rgb*WorldMap(params0.x,uv,_BurpeMaterials[m+6],lod).rgb;
     s.unlit=params1.w>0.5;
     // Reconstruct tangent basis from triangle edges and the normal-map UV transform.
