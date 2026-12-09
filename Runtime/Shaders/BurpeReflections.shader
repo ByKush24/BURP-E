@@ -111,7 +111,7 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
                 if (_BurpeDebugMaterial > 0.5 && _BurpeDebugMaterial < 1.5) return half4(f0,1);
                 if (_BurpeDebugMaterial > 1.5 && _BurpeDebugMaterial < 2.5) return half4(g1.aaa,1);
-                float materialWeight = smoothstep(0.0, max(0.05, _BurpeMinSmoothness), smoothness); // coverage policy, not BRDF
+                float materialWeight = 1.0; // GGX response controls energy; no arbitrary smoothness multiplier.
                 if (_BurpeDebugMaterial < 0.5 && (materialWeight <= 0 || reflectivity <= 0.0001))
                     return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
