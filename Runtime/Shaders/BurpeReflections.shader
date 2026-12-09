@@ -98,7 +98,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 uv = input.texcoord;
                 half4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
                 float depth = SampleSceneDepth(uv);
-                if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5) ? half4(0,0,0,1) : baseColor;
+                if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5 || _BurpeDebugSource > 0.5) ? half4(0,0,0,1) : baseColor;
                 float4 g2 = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv);
                 float smoothness = saturate(g2.a);
                 float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
@@ -111,9 +111,9 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
                 if (_BurpeDebugMaterial > 0.5 && _BurpeDebugMaterial < 1.5) return half4(f0,1);
                 if (_BurpeDebugMaterial > 1.5 && _BurpeDebugMaterial < 2.5) return half4(g1.aaa,1);
-                float materialWeight = 1.0; // GGX response controls energy; no arbitrary smoothness multiplier.
-                if (_BurpeDebugMaterial < 0.5 && (materialWeight <= 0 || reflectivity <= 0.0001))
-                    return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
+                // Screen-space single-ray coverage is evaluated separately from BRDF energy.
+                if (_BurpeDebugMaterial < 0.5 && reflectivity <= 0.0001)
+                    return (_BurpeDebug > 0.5 || _BurpeDebugSource > 0.5) ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
                 float3 n;
                 #if defined(_GBUFFER_NORMALS_OCT)
@@ -125,6 +125,10 @@ Shader "Hidden/BURP-E/Reflections"
                 if (_BurpeDebugMaterial > 2.5) return half4(n*0.5+0.5,1);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 float roughness = 1-smoothness;
+                // Broad lobes cannot be represented by the current single-direction SSR estimator.
+                // Retain URP indirect lighting (and world sampling) where SSR lacks angular coverage.
+                float screenCoverage = 1.0 - smoothstep(0.35, 0.8, roughness);
+                bool traceScreen = _BurpeScreenSpace > 0.5 && screenCoverage > 0.001;
                 float3 specularResponse = IntegratedSpecular(f0,roughness,saturate(dot(n,v)));
                 float3 ray = reflect(-v, n);
                 float3 origin = p + n * max(0.005, min(0.025, EyeDepthAt(uv, depth) * 0.002));
@@ -153,7 +157,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float prevT = 0;
                 float hitError = 0;
                 bool front = false;
-                [loop] for (int i=1; i <= (int)count && _BurpeScreenSpace > 0.5 && endT > 0.0001; ++i)
+                [loop] for (int i=1; i <= (int)count && traceScreen && endT > 0.0001; ++i)
                 {
                     float t = endT*i/count;
                     float2 suv = lerp(ua,ub,t);
@@ -208,7 +212,7 @@ Shader "Hidden/BURP-E/Reflections"
                     }
                     if (_BurpeDebugSource > 0.5) return worldHit ? half4(0,0.6,1,1) : half4(0,0,0,1);
                     if (!worldHit) return baseColor;
-                    return half4(baseColor.rgb + worldRadiance * saturate(_BurpeSettings.x*specularResponse*materialWeight*g1.a),baseColor.a);
+                    return half4(baseColor.rgb + worldRadiance * saturate(_BurpeSettings.x*specularResponse*g1.a),baseColor.a);
                 }
                 if (_BurpeDebugSource > 0.5) return half4(0,1,0,1);
                 float2 edge = min(hitUV, 1 - hitUV);
@@ -217,7 +221,8 @@ Shader "Hidden/BURP-E/Reflections"
                 // Add a screen-space specular contribution without attenuating direct or diffuse lighting.
                 // Probe replacement requires a separately available indirect specular term.
                 float2 radius = roughness*roughness*min(96.0,8.0+length((hitUV-uv)*_ScaledScreenParams.xy)*0.35)/_ScaledScreenParams.xy;
-                half3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
+                float3 reflected = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, hitUV).rgb;
+                float filterCoverage = 1.0;
                 if (roughness > 0.08)
                 {
                     float centerDepth = EyeDepthAt(hitUV, SampleSceneDepth(hitUV));
@@ -226,7 +231,8 @@ Shader "Hidden/BURP-E/Reflections"
                     {
                         float angle = k*2.39996323;
                         float2 axis = float2(cos(angle),sin(angle))*sqrt((k+0.5)/12.0);
-                        float2 tap = saturate(hitUV + axis*radius);
+                        float2 tap = hitUV + axis*radius;
+                        if (any(tap <= 0.001) || any(tap >= 0.999)) continue;
                         float td = SampleSceneDepth(tap);
                         float dz = abs(EyeDepthAt(tap, td)-centerDepth);
                         float w = IsSky(td)?0:exp2(-dz/max(0.02,centerDepth*0.025));
@@ -234,8 +240,10 @@ Shader "Hidden/BURP-E/Reflections"
                         weight += w;
                     }
                     reflected /= weight;
+                    // Missing samples indicate incomplete lobe support, not brighter radiance.
+                    filterCoverage = lerp(1.0, weight / 13.0, smoothstep(0.08,0.5,roughness));
                 }
-                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * specularResponse * fade * materialWeight * g1.a * saturate(1-hitError/max(_BurpeSettings.w,0.001))), baseColor.a);
+                return half4(baseColor.rgb + reflected * saturate(_BurpeSettings.x * specularResponse * fade * screenCoverage * filterCoverage * g1.a * saturate(1-hitError/max(_BurpeSettings.w,0.001))), baseColor.a);
             }
             ENDHLSL
         }
