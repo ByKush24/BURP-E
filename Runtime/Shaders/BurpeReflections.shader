@@ -44,7 +44,7 @@ Shader "Hidden/BURP-E/Reflections"
         {
             // Projection-derived world length of one pixel at the receiver.
             return max(0.001,2*max(Eye(p),_ProjectionParams.y)/
-                   max(abs(UNITY_MATRIX_P._m11)*_ScaledScreenParams.y,1));
+                   max(abs(((float4x4)UNITY_MATRIX_P)._m11)*_ScaledScreenParams.y,1));
         }
         bool ReadReceiver(float2 uv,out Receiver s)
         {
