@@ -17,7 +17,7 @@ Shader "Hidden/BURP-E/Reflections"
             #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             float4 _BurpeSettings;
             float _BurpeDebug;
-            float _BurpeMinSmoothness, _BurpeDebugSmoothness;
+            float _BurpeMinSmoothness, _BurpeDebugSmoothness, _BurpeDebugMaterial;
             TEXTURE2D_X(_BurpeG0);
             TEXTURE2D_X(_BurpeG1);
             TEXTURE2D_X(_BurpeG2);
@@ -45,7 +45,7 @@ Shader "Hidden/BURP-E/Reflections"
                 float2 uv = input.texcoord;
                 half4 baseColor = SAMPLE_TEXTURE2D_X(_BlitTexture, sampler_LinearClamp, uv);
                 float depth = SampleSceneDepth(uv);
-                if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5) ? half4(0,0,0,1) : baseColor;
+                if (IsSky(depth)) return (_BurpeDebug > 0.5 || _BurpeDebugSmoothness > 0.5 || _BurpeDebugMaterial > 0.5) ? half4(0,0,0,1) : baseColor;
                 float4 g2 = SAMPLE_TEXTURE2D_X(_BurpeG2, sampler_PointClamp, uv);
                 float smoothness = saturate(g2.a);
                 float4 g0 = SAMPLE_TEXTURE2D_X(_BurpeG0, sampler_PointClamp, uv);
@@ -56,8 +56,10 @@ Shader "Hidden/BURP-E/Reflections"
                 float reflectivity = max(f0.r,max(f0.g,f0.b));
                 if ((flags & 2u) != 0u) reflectivity = 0;
                 if (_BurpeDebugSmoothness > 0.5) return half4(smoothness.xxx, 1);
+                if (_BurpeDebugMaterial > 0.5 && _BurpeDebugMaterial < 1.5) return half4(f0,1);
+                if (_BurpeDebugMaterial > 1.5 && _BurpeDebugMaterial < 2.5) return half4(g1.aaa,1);
                 float materialWeight = smoothstep(0.0, max(0.05, _BurpeMinSmoothness), smoothness);
-                if (materialWeight <= 0 || reflectivity <= 0.0001)
+                if (_BurpeDebugMaterial < 0.5 && (materialWeight <= 0 || reflectivity <= 0.0001))
                     return _BurpeDebug > 0.5 ? half4(0,0,0,1) : baseColor;
                 float3 p = WorldAt(uv, depth);
                 float3 n;
@@ -67,6 +69,7 @@ Shader "Hidden/BURP-E/Reflections"
                     n = g2.rgb;
                 #endif
                 n = normalize(n);
+                if (_BurpeDebugMaterial > 2.5) return half4(n*0.5+0.5,1);
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 float3 ray = reflect(-v, n);
                 float3 origin = p + n * max(0.005, min(0.025, LinearEyeDepth(depth, _ZBufferParams) * 0.002));
