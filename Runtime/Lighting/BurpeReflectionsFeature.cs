@@ -29,7 +29,10 @@ namespace ByKush.BURPE
         [SerializeField] private bool environmentRelativeResolve = true;
         [Tooltip("Use the closest active reflection probe containing the camera as the radiance reference. If none exists, use Unity's sky reflection.")]
         [SerializeField] private bool useSceneRadiance = true;
-        [SerializeField] private ReflectionProbe radianceOverride;
+        [SerializeField] private bool localDiffuseIrradiance;
+        [SerializeField, Range(0, 2)] private float irradianceStrength = 1;
+        [SerializeField, Range(4, 32)] private int irradianceSamples = 16;
+        [SerializeField] private bool debugIrradiance;
         [SerializeField] private bool worldFallback = true;
         [SerializeField] private bool screenSpace = true;
         [SerializeField] private bool debugReflectionSource;
@@ -42,8 +45,6 @@ namespace ByKush.BURPE
 
         private ReflectionProbe FindRadiance(Camera camera)
         {
-            if (radianceOverride != null && radianceOverride.isActiveAndEnabled && radianceOverride.texture != null)
-                return radianceOverride;
             ReflectionProbe best = null;
             float bestDistance = float.PositiveInfinity;
             int bestImportance = int.MinValue;
@@ -69,7 +70,7 @@ namespace ByKush.BURPE
 
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData data)
         {
-            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness && !debugReflectionSource && materialDebug == MaterialDebug.Off)) return;
+            if (material == null || pass == null || (intensity <= 0 && !debugHits && !debugSmoothness && !debugReflectionSource && !localDiffuseIrradiance && !debugIrradiance && materialDebug == MaterialDebug.Off)) return;
             if (data.cameraData.renderType != CameraRenderType.Base) return;
             if (data.cameraData.cameraType != CameraType.Game && data.cameraData.cameraType != CameraType.SceneView) return;
             material.SetVector("_BurpeSettings", new Vector4(intensity, steps, distance, thickness));
@@ -94,6 +95,17 @@ namespace ByKush.BURPE
             var capture = useSceneRadiance ? FindRadiance(data.cameraData.camera) : null;
             var texture = useSceneRadiance ? (capture != null ? capture.texture : ReflectionProbe.defaultTexture) : null;
             material.SetFloat("_BurpeHasCapture", texture != null ? 1 : 0);
+            material.SetFloat("_BurpeLocalCapture", capture != null ? 1 : 0);
+            var sky = ReflectionProbe.defaultTexture;
+            material.SetFloat("_BurpeHasSky", sky != null ? 1 : 0);
+            if (sky != null)
+            {
+                material.SetTexture("_BurpeSky", sky);
+                material.SetVector("_BurpeSkyHDR", ReflectionProbe.defaultTextureHDRDecodeValues);
+            }
+            material.SetFloat("_BurpeIrradianceStrength", localDiffuseIrradiance ? irradianceStrength : 0);
+            material.SetInt("_BurpeIrradianceSamples", irradianceSamples);
+            material.SetFloat("_BurpeIrradianceDebug", debugIrradiance ? 1 : 0);
             material.SetFloat("_BurpeCaptureBox", capture != null && capture.boxProjection ? 1 : 0);
             if (texture != null)
             {
