@@ -63,26 +63,34 @@ Shader "Hidden/BURP-E/Reflections"
                 return _BurpeLocalCapture>0.5 && all(p>=_BurpeCaptureMin.xyz) && all(p<=_BurpeCaptureMax.xyz);
             }
 
-            // NDF importance sampling. The GGX distribution cancels against its PDF.
-            // Smith joint masking and Schlick Fresnel remain in the Monte Carlo weight.
+            // GGX visible-normal importance sampling (Heitz). The VNDF PDF
+            // cancels the NDF and the incident Smith term, leaving F*G2/G1.
             float3 GGXDirection(float3 n, float3 v, float roughness, float2 xi, float3 f0, out float3 weight)
             {
-                float alpha = max(0.001, roughness*roughness);
-                float a2 = alpha*alpha;
-                float phi = 6.283185307*xi.x;
-                float cosTheta = sqrt((1-xi.y)/max(1e-7,1+(a2-1)*xi.y));
-                float sinTheta = sqrt(saturate(1-cosTheta*cosTheta));
-                float3 t = normalize(cross(abs(n.z)<0.999?float3(0,0,1):float3(1,0,0),n));
-                float3 h = normalize(t*cos(phi)*sinTheta+cross(n,t)*sin(phi)*sinTheta+n*cosTheta);
-                float VoH = saturate(dot(v,h));
-                float3 l = reflect(-v,h);
-                float NoL = saturate(dot(n,l)), NoV = max(0.0001,saturate(dot(n,v)));
-                float NoH = max(0.0001,saturate(dot(n,h)));
-                float gv = NoL*sqrt(NoV*NoV*(1-a2)+a2);
-                float gl = NoV*sqrt(NoL*NoL*(1-a2)+a2);
-                float visibility = 0.5/max(gv+gl,0.0001);
-                float3 F = f0+(1-f0)*pow(1-VoH,5);
-                weight = NoL>0 && VoH>0 ? F*(4*NoL*visibility*VoH/NoH) : 0;
+                float alpha=max(0.001,roughness*roughness), a2=alpha*alpha;
+                float3 t=normalize(cross(abs(n.z)<0.999?float3(0,0,1):float3(1,0,0),n));
+                float3 b=cross(n,t);
+                float3 localV=float3(dot(v,t),dot(v,b),max(0.0001,dot(v,n)));
+                float3 vh=normalize(float3(alpha*localV.xy,localV.z));
+                float lensq=dot(vh.xy,vh.xy);
+                float3 t1=lensq>1e-7?float3(-vh.y,vh.x,0)*rsqrt(lensq):float3(1,0,0);
+                float3 t2=cross(vh,t1);
+                float r=sqrt(xi.y), phi=6.283185307*xi.x;
+                float p1=r*cos(phi), p2=r*sin(phi);
+                float blend=0.5*(1+vh.z);
+                p2=lerp(sqrt(saturate(1-p1*p1)),p2,blend);
+                float3 nh=p1*t1+p2*t2+sqrt(saturate(1-p1*p1-p2*p2))*vh;
+                float3 hLocal=normalize(float3(alpha*nh.xy,max(0,nh.z)));
+                float3 h=normalize(t*hLocal.x+b*hLocal.y+n*hLocal.z);
+                float3 l=reflect(-v,h);
+                float NoL=saturate(dot(n,l)), NoV=max(0.0001,saturate(dot(n,v)));
+                float VoH=saturate(dot(v,h));
+                float sv=sqrt(NoV*NoV*(1-a2)+a2);
+                float sl=sqrt(NoL*NoL*(1-a2)+a2);
+                float denom=NoL*sv+NoV*sl;
+                float gRatio=NoL*(NoV+sv)/max(denom,0.0001);
+                float3 F=f0+(1-f0)*pow(1-VoH,5);
+                weight=NoL>0&&VoH>0?F*saturate(gRatio):0;
                 return l;
             }
 
