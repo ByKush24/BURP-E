@@ -8,7 +8,7 @@ namespace ByKush.BURPE
     {
         public TextureHandle Color;
         public TextureHandle Depth;
-        public int CameraId;
+        public UnityEngine.Camera Camera;
         public int Width;
         public int Height;
 
@@ -16,7 +16,8 @@ namespace ByKush.BURPE
         {
             Color = default;
             Depth = default;
-            CameraId = Width = Height = 0;
+            Camera = null;
+            Width = Height = 0;
         }
     }
 }
