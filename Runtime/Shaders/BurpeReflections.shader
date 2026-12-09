@@ -46,30 +46,58 @@ Shader "Hidden/BURP-E/Reflections"
                 float3 n = normalize(SampleSceneNormals(uv));
                 float3 v = GetWorldSpaceNormalizeViewDir(p);
                 float3 ray = reflect(-v, n);
-                float stride = _BurpeSettings.z / max(1.0, _BurpeSettings.y);
-                float3 origin = p + n * max(0.03, _BurpeSettings.w * 0.25);
+                float3 origin = p + n * 0.025;
+                float3 endPoint = origin + ray * _BurpeSettings.z;
+                float3 a = TransformWorldToView(origin);
+                float3 b = TransformWorldToView(endPoint);
+                float nearZ = -_ProjectionParams.y * 1.01;
+                if (b.z > nearZ)
+                    b = lerp(a, b, saturate((nearZ-a.z)/(b.z-a.z)));
+                float4 ca = mul(UNITY_MATRIX_P, float4(a,1));
+                float4 cb = mul(UNITY_MATRIX_P, float4(b,1));
+                float2 ua = ComputeScreenPos(ca).xy / ca.w;
+                float2 ub = ComputeScreenPos(cb).xy / cb.w;
+                float2 span = (ub-ua)*_ScaledScreenParams.xy;
+                float pixels = max(abs(span.x),abs(span.y));
+                float count = min(_BurpeSettings.y, max(1.0, ceil(pixels/2.0)));
+                float ka = rcp(ca.w), kb = rcp(cb.w);
+                float za = -a.z*ka, zb = -b.z*kb;
                 float2 hitUV = 0;
                 float hit = 0;
-                float previousDelta = -1;
-                [loop] for (int i = 0; i < (int)_BurpeSettings.y; ++i)
+                float prevT = 0;
+                bool front = false;
+                [loop] for (int i=1; i <= (int)count; ++i)
                 {
-                    float3 q = origin + ray * (stride * (i + 1));
-                    float4 clip = TransformWorldToHClip(q);
-                    if (clip.w <= 0) break;
-                    float4 screen = ComputeScreenPos(clip);
-                    float2 sampleUV = screen.xy / screen.w;
-                    if (any(sampleUV <= 0.001) || any(sampleUV >= 0.999)) break;
-                    float sceneDepth = SampleSceneDepth(sampleUV);
-                    if (IsSky(sceneDepth)) { previousDelta = -1; continue; }
-                    float3 scene = WorldAt(sampleUV, sceneDepth);
-                    float delta = -TransformWorldToView(q).z + TransformWorldToView(scene).z;
-                    if (delta >= 0 && delta < _BurpeSettings.w && previousDelta < 0)
+                    float t = i/count;
+                    float2 suv = lerp(ua,ub,t);
+                    if (any(suv <= 0.001) || any(suv >= 0.999)) break;
+                    float sd = SampleSceneDepth(suv);
+                    if (IsSky(sd)) { front=false; prevT=t; continue; }
+                    float rz = lerp(za,zb,t)/lerp(ka,kb,t);
+                    float delta = rz + TransformWorldToView(WorldAt(suv,sd)).z;
+                    if (delta < 0) front=true;
+                    else if (front)
                     {
-                        hitUV = sampleUV;
-                        hit = 1;
-                        break;
+                        float lo=prevT, hi=t;
+                        [unroll] for(int j=0;j<5;++j)
+                        {
+                            float m=(lo+hi)*0.5;
+                            float2 mu=lerp(ua,ub,m);
+                            float md=SampleSceneDepth(mu);
+                            float mz=lerp(za,zb,m)/lerp(ka,kb,m);
+                            if(IsSky(md) || mz+TransformWorldToView(WorldAt(mu,md)).z<0) lo=m;
+                            else hi=m;
+                        }
+                        float2 hu=lerp(ua,ub,hi);
+                        float hd=SampleSceneDepth(hu);
+                        float hz=lerp(za,zb,hi)/lerp(ka,kb,hi);
+                        float error=hz+TransformWorldToView(WorldAt(hu,hd)).z;
+                        if(!IsSky(hd) && error>=0 && error<_BurpeSettings.w &&
+                           length((hu-uv)*_ScaledScreenParams.xy)>2.0)
+                        { hitUV=hu; hit=1; break; }
+                        front=false;
                     }
-                    previousDelta = delta;
+                    prevT=t;
                 }
                 if (_BurpeDebug > 0.5) return half4(hit, hit, hit, 1);
                 if (hit == 0) return baseColor;
