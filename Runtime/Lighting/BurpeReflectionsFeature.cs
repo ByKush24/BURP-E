@@ -55,7 +55,7 @@ namespace ByKush.BURPE
             private sealed class PassData
             {
                 public TextureHandle Source;
-                public TextureHandle G1, G2;
+                public TextureHandle G0, G1, G2;
                 public float MinimumSmoothness;
                 public bool DebugSmoothness;
                 public Material Material;
@@ -67,7 +67,7 @@ namespace ByKush.BURPE
                 if (resources.isActiveTargetBackBuffer || !resources.cameraDepthTexture.IsValid() ||
                     !resources.cameraNormalsTexture.IsValid()) return;
                 var gb = resources.gBuffer;
-                if (gb == null || gb.Length < 3 || !gb[1].IsValid() || !gb[2].IsValid()) return;
+                if (gb == null || gb.Length < 3 || !gb[0].IsValid() || !gb[1].IsValid() || !gb[2].IsValid()) return;
                 var source = resources.activeColorTexture;
                 var desc = graph.GetTextureDesc(source);
                 desc.name = "_BurpeReflectionComposite";
@@ -78,9 +78,10 @@ namespace ByKush.BURPE
                 using (var builder = graph.AddRasterRenderPass<PassData>("BURP-E SSR prototype", out var data))
                 {
                     data.Source = source;
-                    data.G1 = gb[1]; data.G2 = gb[2];
+                    data.G0 = gb[0]; data.G1 = gb[1]; data.G2 = gb[2];
                     data.MinimumSmoothness = MinimumSmoothness;
                     data.DebugSmoothness = DebugSmoothness;
+                    builder.UseTexture(data.G0, AccessFlags.Read);
                     builder.UseTexture(data.G1, AccessFlags.Read);
                     builder.UseTexture(data.G2, AccessFlags.Read);
                     builder.AllowGlobalStateModification(true);
@@ -91,6 +92,7 @@ namespace ByKush.BURPE
                     builder.SetRenderAttachment(destination, 0, AccessFlags.Write);
                     builder.SetRenderFunc((PassData d, RasterGraphContext ctx) =>
                         {
+                            ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG0"), d.G0);
                             ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG1"), d.G1);
                             ctx.cmd.SetGlobalTexture(Shader.PropertyToID("_BurpeG2"), d.G2);
                             d.Material.SetFloat("_BurpeMinSmoothness", d.MinimumSmoothness);
