@@ -58,3 +58,11 @@ No external source code was copied in this session. Paper/engine documentation u
 ## Session 0003
 
 Unity 6000.6 scripting reference: https://docs.unity.cn/6000.6/Documentation/ScriptReference/ComputeShader.Dispatch.html ; https://docs.unity.cn/6000.6/Documentation/ScriptReference/SystemInfo.IsFormatSupported.html ; https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/systeminfo . Use GraphicsFormatUsage overload and explicit kernel sizes. Structured uint atomic OR diagnostic and dominant-axis projected enumeration implemented from general geometric principles, no third-party code. ADR-006 still pending GPU timing and precision qualification; see Documentation~/SpatialDiagnostics.md.
+
+
+## Session 0004
+
+- Unity 6000.6 Mesh.GetVertexBuffer: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/mesh/getvertexbuffer ; Mesh layout and advanced APIs: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/mesh ; MeshData: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/mesh/meshdata . Raw target flags may recreate storage; no private APIs assumed. Direct buffer read diagnostic uses explicit temporary mesh preparation.
+- Renderer and shared material APIs: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/renderer ; texture update counter: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/texture/updatecount ; terrain bounds: https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/terraindata . Full discovery is a baseline, not a measured production strategy.
+- Unity GPU Resident Drawer: https://docs.unity.com/en-us/engine/6000.6/manual/analysis/graphics-performance-profiling/in-urp/reduce-draw-calls-urp/gpu-resident-drawer . Public runtime change notification coverage still unresolved; no reliance on its internal dispatcher.
+- OpenPBR source shader and include inspected (blob IDs in registry documentation). Captured descriptors, not copied shading code. ADR-006/D04/D09 remain open. No new external code incorporated.

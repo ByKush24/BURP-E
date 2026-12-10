@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Tests direct GPU vertex/index access, independent of lighting and coverage.
+#pragma kernel ReadIndexedPositions
+ByteAddressBuffer _BurpeVertexBytes;
+ByteAddressBuffer _BurpeIndexBytes;
+RWStructuredBuffer<float4> _BurpePositions;
+int _BurpeIndexStart,_BurpeIndexCount,_BurpeIndexStride,_BurpeBaseVertex;
+int _BurpeVertexCount,_BurpePositionStride,_BurpePositionOffset;
+float4x4 _BurpeLocalToWorld;
+
+[numthreads(64,1,1)]
+void ReadIndexedPositions(uint3 id:SV_DispatchThreadID)
+{
+    if(id.x >= (uint)_BurpeIndexCount)return;
+    uint index=(uint)_BurpeIndexStart+id.x;
+    uint address=index*(uint)_BurpeIndexStride;
+    uint wordAddress=address&~3u;
+    uint indexBytes,vertexBytes;
+    _BurpeIndexBytes.GetDimensions(indexBytes);
+    _BurpeVertexBytes.GetDimensions(vertexBytes);
+    if(indexBytes<4u||wordAddress>indexBytes-4u){_BurpePositions[id.x]=0;return;}
+    uint word=_BurpeIndexBytes.Load(wordAddress);
+    uint raw=_BurpeIndexStride==2?((word>>((address&2u)*8u))&65535u):word;
+    // Diagnostic inputs bounded to signed integer range.
+    int vertex=(int)raw+_BurpeBaseVertex;
+    if(vertex<0||vertex>=_BurpeVertexCount){_BurpePositions[id.x]=0;return;}
+    uint offset=(uint)vertex*(uint)_BurpePositionStride+(uint)_BurpePositionOffset;
+    if(vertexBytes<12u||offset>vertexBytes-12u){_BurpePositions[id.x]=0;return;}
+    float3 p=asfloat(_BurpeVertexBytes.Load3(offset));
+    _BurpePositions[id.x]=float4(mul(_BurpeLocalToWorld,float4(p,1)).xyz,1);
+}

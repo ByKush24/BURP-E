@@ -20,6 +20,8 @@ Applies to all coding agents and contributors.
 
 Create ONE new uniquely numbered Markdown log under logs/ named NNNN-YYYY-MM-DD-short-topic.md. Find the next unused number from the existing directory; don't overwrite prior sessions. If several work iterations happen within one session, record each in the same new log and update the progress tracker after each iteration/commit batch. On resuming a later session, create a new log. Read previous log first and summarize relevant handoff in the new one.
 
+Keep the roadmap denominator at 61 unless the owner explicitly approves a scope change. Report complete, started/unaccepted, and untouched counts by phase in PROGRESS.md and in every user-facing session summary; list new IDs and actual acceptance changes. Do not count tests/assertions, files or source commits as completed goals. Runtime completion requires the documented gate.
+
 Update PROGRESS.md every iteration: current phase, IDs/statuses, concise change summary, actual tests/results, blockers, next task, latest session link and cumulative session index. Update ROADMAP or ARCHITECTURE only for explicit scope or design changes, with rationale in the log.
 
 Detailed log format:

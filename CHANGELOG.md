@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2 — 2026-12-10
+
+- Add live scene registry correctness baseline, shared mesh/material descriptors, light revisions and dirty brick tracking.
+- Add opt-in native indexed GPU buffer and live lifecycle validation fixtures.
+- Add independent dirty-region model and fixed-denominator progress accounting.
+- No active renderer, scene bake or temporal dependencies. Unity compilation and GPU measurements remain pending.
+
 ## 0.5.1 — 2026-12-10
 
 - Add isolated spatial GPU diagnostic kernels, clipmap math and capability report.
