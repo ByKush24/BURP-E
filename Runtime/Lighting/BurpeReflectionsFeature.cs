@@ -181,7 +181,7 @@ namespace ByKush.BURPE
             public Material Material;
             public BurpeWorldScene Scene;
             public Settings Settings;
-            private readonly Dictionary<int,History> histories=new Dictionary<int,History>();
+            private readonly Dictionary<Camera,History> histories=new Dictionary<Camera,History>();
             private int sequence;
             private sealed class PassData
             {
@@ -276,9 +276,8 @@ namespace ByKush.BURPE
                     });
                 }
                 TextureHandle resolved=trace;
-                int id=camera.GetInstanceID();
-                if(!histories.TryGetValue(id,out var history))
-                {history=new History{Camera=camera};histories.Add(id,history);}
+                if(!histories.TryGetValue(camera,out var history))
+                {history=new History{Camera=camera};histories.Add(camera,history);}
                 // Avoid histories for debug views and unsupported dynamic-resolution render sizes.
                 bool reconstruct=Settings.Debug==0&&!camera.allowDynamicResolution&&
                     sourceDesc.width>0&&sourceDesc.height>0;
