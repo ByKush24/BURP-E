@@ -90,16 +90,16 @@ Shader "Hidden/BURP-E/Reflections"
             #endif
         }
 
-        uint Hash(uint x)
+        uint BurpeHash(uint x)
         {
             x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;return x^(x>>16);
         }
-        float Random(uint x){return (Hash(x)&0x00ffffffu)*(1.0/16777216.0);}
+        float BurpeRandom(uint x){return (BurpeHash(x)&0x00ffffffu)*(1.0/16777216.0);}
         float2 Sample2D(uint seed,int k,int count)
         {
             // Cranley-Patterson rotation of a low-discrepancy sequence;
             // independent frame/pixel seed is accumulated by the temporal pass.
-            return frac(float2((k+.5)/count,(k+.5)*.61803398875)+float2(Random(seed),Random(seed^0x68bc21ebu)));
+            return frac(float2((k+.5)/count,(k+.5)*.61803398875)+float2(BurpeRandom(seed),BurpeRandom(seed^0x68bc21ebu)));
         }
         void Basis(float3 n,out float3 t,out float3 b)
         { t=SafeUnit(cross(abs(n.z)<.999?float3(0,0,1):float3(1,0,0),n));b=cross(n,t); }
@@ -276,7 +276,7 @@ Shader "Hidden/BURP-E/Reflections"
             if(_BurpeDebugMode==2)return float4(s.brdf.specular,1);
             if(_BurpeDebugMode==3)return float4(s.n*.5+.5,1);
             uint2 pixel=(uint2)floor(input.positionCS.xy);
-            uint seed=Hash(pixel.x+pixel.y*65537u)^Hash((uint)_BurpeFrame*1664525u);
+            uint seed=BurpeHash(pixel.x+pixel.y*65537u)^BurpeHash((uint)_BurpeFrame*1664525u);
             float3 origin=s.p+s.n*max(.003,Footprint(s.p)*.4);
             float3 mirror=reflect(-v,s.n);
             if(_BurpeDebugMode==4||_BurpeDebugMode==5||_BurpeDebugMode==6)
