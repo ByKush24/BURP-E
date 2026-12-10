@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 
 namespace ByKush.BURPE
 {
@@ -86,7 +87,7 @@ namespace ByKush.BURPE
         // A same-layout procedural vertex mutation is not observable reliably via public
         // Mesh metadata. This hook is optional for custom mesh writers, not registration.
         public void NotifyMeshChanged(Mesh mesh){if(mesh)explicitlyDirtyMeshes.Add(mesh);}
-        public void Refresh()
+        public void Refresh(Scene? scope=null)
         {
             changes.Clear();meshes.Clear();materials.Clear();
             foreach(var item in geometry.Values)item.Seen=false;
@@ -94,20 +95,20 @@ namespace ByKush.BURPE
             foreach(var renderer in UnityEngine.Object.FindObjectsByType<Renderer>())
             {
                 if(!renderer||!renderer.enabled||renderer.forceRenderingOff||!renderer.gameObject.activeInHierarchy||
-                    !renderer.gameObject.scene.IsValid()||!renderer.gameObject.scene.isLoaded)continue;
+                    !renderer.gameObject.scene.IsValid()||!renderer.gameObject.scene.isLoaded||(scope.HasValue&&!renderer.gameObject.scene.Equals(scope.Value)))continue;
                 CaptureRenderer(renderer);
             }
             foreach(var terrain in UnityEngine.Object.FindObjectsByType<Terrain>())
             {
                 if(!terrain||!terrain.isActiveAndEnabled||!terrain.drawHeightmap||!terrain.terrainData||
-                    !terrain.gameObject.scene.IsValid()||!terrain.gameObject.scene.isLoaded)continue;
+                    !terrain.gameObject.scene.IsValid()||!terrain.gameObject.scene.isLoaded||(scope.HasValue&&!terrain.gameObject.scene.Equals(scope.Value)))continue;
                 var b=terrain.terrainData.bounds;b.center+=terrain.transform.position;
                 CaptureGeometry(terrain,null,null,b,terrain.transform.localToWorldMatrix,GeometryState.Terrain,
                     0,terrain.gameObject.layer,ShadowCastingMode.On,true,Array.Empty<BurpeMaterialSnapshot>());
             }
             foreach(var light in UnityEngine.Object.FindObjectsByType<Light>())
             {
-                if(!light||!light.isActiveAndEnabled||!light.gameObject.scene.IsValid()||!light.gameObject.scene.isLoaded)continue;
+                if(!light||!light.isActiveAndEnabled||!light.gameObject.scene.IsValid()||!light.gameObject.scene.isLoaded||(scope.HasValue&&!light.gameObject.scene.Equals(scope.Value)))continue;
                 CaptureLight(light);
             }
             deadGeometry.Clear();

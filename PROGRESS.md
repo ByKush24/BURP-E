@@ -1,8 +1,8 @@
 # BURP-E progress
 
-Last updated: 2026-12-10 • Session 0004 • Live world registry (0.5.2)
+Last updated: 2026-12-10 • Session 0005 • Live indexed occupancy (0.5.3)
 
-**Current state: Phase 00. Isolated compute diagnostics and live registry source implemented; no active renderer or visible lighting. No runtime benchmark or Unity compilation claimed.**
+**Current state: Phase 00. Live registry connected to indexed GPU occupancy diagnostic; no active renderer or visible lighting. No runtime benchmark or Unity compilation claimed.**
 
 ## At a glance
 
@@ -18,24 +18,31 @@ Last updated: 2026-12-10 • Session 0004 • Live world registry (0.5.2)
 | 07 Qualification | NOT STARTED | 0 / 7 |
 | 08 Expansion | NOT STARTED | 0 / 7 |
 
-Fixed roadmap: **61 goals, 2 complete, 15 started/unaccepted, 44 not started**. Runtime goals accepted: 0. Task-count completion 3.28%, not an effort estimate.
+Fixed roadmap: **61 goals, 2 complete, 17 started/unaccepted, 42 not started**. Runtime goals accepted: 0. Task-count completion 3.28%, not an effort estimate.
 
 | Phase | Complete | Started/unaccepted | Not started | Total |
 |---|---:|---:|---:|---:|
 | 00 | 2 | 3 | 0 | 5 |
-| 01 | 0 | 2 | 4 | 6 |
+| 01 | 0 | 3 | 3 | 6 |
 | 02 | 0 | 6 | 0 | 6 |
-| 03 | 0 | 3 | 5 | 8 |
+| 03 | 0 | 4 | 4 | 8 |
 | 04 | 0 | 1 | 6 | 7 |
 | 05 | 0 | 0 | 6 | 6 |
 | 06 | 0 | 0 | 9 | 9 |
 | 07 | 0 | 0 | 7 | 7 |
 | 08 | 0 | 0 | 7 | 7 |
-| Total | 2 | 15 | 44 | 61 |
+| Total | 2 | 17 | 42 | 61 |
 
-Started IDs: 00.03–05, 01.01/01.03, 02.01–06, 03.01–03, 04.05. Six newly started this session; none newly accepted. A prototype or unsupported-path inventory is not a completed goal.
+Started IDs: 00.03–05, 01.01/01.03/01.04, 02.01–06, 03.01–03/03.05, 04.05. Two newly started this session (01.04, 03.05); none newly accepted. A prototype or unsupported-path inventory is not a completed goal.
 
 ## Latest iteration
+
+- 0005: integrated native indexed mesh GPU occupancy, compact instance rows, shared buffer views, dirty-brick update and fail-closed diagnostic resource owner. 01.04/03.05 newly started; 02.01–06/03.02–03 advanced; not compiled or accepted.
+- Offline live ring model: 1,600 snapshots, 819,200 cell comparisons passed against full rebuild; 1,071 zero-dirty snapshots. Synthetic model, not GPU evidence.
+- Live GPU fixture authored for 45,056 cell comparisons and lifecycle/no-op/failure recovery checks; not run.
+- [Session 0005](logs/0005-2026-12-10-live-indexed-occupancy.md) and [occupancy contract](Documentation~/LiveOccupancy.md).
+
+### Session 0004
 
 - 0004: 02.01 live scene discovery/IDs/lifecycle; 02.02 shared layout/raw GPU mesh read fixture; 02.03 authored material snapshots; 02.04 light revisions; 02.05 unsupported geometry classification; 02.06 old/new bounds and dirty-brick mask. Source implemented in prototype scope, not compiled or accepted.
 - Offline dirty brick model: 500 randomized scenarios, 37,142 assertions passed; independent exhaustive brick overlap. No GPU result.
@@ -69,7 +76,7 @@ Detailed record: [Session 0001](logs/0001-2026-12-10-architecture-reset.md).
 
 ## Next work
 
-Continue 00.03 with exact installed source and native ownership contract. 00.04 baseline execution and 00.05 candidate qualification remain pending. Next isolated batch: scene-to-voxel indexed GPU scheduling, compact instance records, brick bins, resource ownership and occupancy validity; actual production discovery optimization and GPU validation still pending. No visible lighting integration or SSR before G00.
+Continue 00.03 with exact installed source and native ownership contract. 00.04 baseline execution and 00.05 candidate qualification remain pending. Next isolated batch: deterministic voxel surface attributes, directional opacity/radiance field and material handling; production registry, GPU scheduling, synchronization and Unity validation still pending. No visible lighting integration or SSR before G00.
 
 ## Open decisions / blockers
 
@@ -84,6 +91,8 @@ D01–D10 in ARCHITECTURE.md are unresolved unless a subsequent log records a de
 | Offline reference math | 10,932 assertions passed in JS; saved Node invocation pending |
 | Projected coverage model | 1,687,552 cell comparisons passed in JS; no GPU timings |
 | Dirty-brick model | 37,142 assertions passed in JS over 500 scenarios |
+| Live ring model | 819,200 cell comparisons passed over 1,600 snapshots |
+| Live indexed GPU occupancy | Integrated diagnostic authored; GPU run pending |
 | GPU readback harnesses | Authored; not executed |
 | Live registry fixture | Authored; not executed |
 | Source compilation | Unity compile pending |
@@ -100,5 +109,6 @@ D01–D10 in ARCHITECTURE.md are unresolved unless a subsequent log records a de
 | 0002 | 2026-12-10 | [Integration and spatial reference](logs/0002-2026-12-10-integration-and-spatial-reference.md) |
 | 0003 | 2026-12-10 | [GPU spatial diagnostics](logs/0003-2026-12-10-gpu-spatial-diagnostics.md) |
 | 0004 | 2026-12-10 | [Live world registry](logs/0004-2026-12-10-live-world-registry.md) |
+| 0005 | 2026-12-10 | [Live indexed occupancy](logs/0005-2026-12-10-live-indexed-occupancy.md) |
 
 Update this file at the end of every engineering session, including rejected experiments and documentation-only work. Keep it concise; details belong in logs.

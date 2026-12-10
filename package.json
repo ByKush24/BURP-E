@@ -1,6 +1,6 @@
 {
   "name": "com.bykush.burpe",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "displayName": "BURP-E",
   "description": "Spatial real-time rendering extension for Unity URP (development diagnostics; no active lighting yet)",
   "unity": "6000.6",

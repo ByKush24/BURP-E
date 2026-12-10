@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+// Indexed mesh -> spatial occupancy. Isolated diagnostic, not camera rendering.
+#pragma kernel ClearDirty
+#pragma kernel VoxelizeIndexed
+ByteAddressBuffer _BurpeVertexBytes, _BurpeIndexBytes;
+StructuredBuffer<float4> _BurpeInstanceRows;
+StructuredBuffer<uint> _BurpeDirtyBricks;
+RWStructuredBuffer<uint> _BurpeOccupancy;
+RWStructuredBuffer<uint> _BurpeError;
+int _BurpeResolution,_BurpeBrickSize,_BurpeBricksPerAxis;
+int3 _BurpeOriginMod;
+int _BurpeInstance,_BurpeIndexStart,_BurpeIndexStride,_BurpeBaseVertex;
+int _BurpeVertexCount,_BurpePositionStride,_BurpePositionOffset;
+int _BurpeTriangleCount,_BurpeTriangleOffset;
+static const float BURPE_COVERAGE_EPSILON=0.00001;
+
+uint BurpeAddress(int3 local)
+{
+    int3 p=(local+_BurpeOriginMod)%_BurpeResolution;
+    return (uint)(p.x+_BurpeResolution*(p.y+_BurpeResolution*p.z));
+}
+bool BurpeDirty(int3 local)
+{
+    int3 p=local/_BurpeBrickSize;
+    return _BurpeDirtyBricks[p.x+_BurpeBricksPerAxis*(p.y+_BurpeBricksPerAxis*p.z)]!=0;
+}
+bool BurpeSeparated(float3 axis, float3 a, float3 b, float3 c)
+{
+    // Inflate the box, not the triangle. Works for zero-length axes too.
+    float r = (0.5 + BURPE_COVERAGE_EPSILON) * dot(abs(axis), float3(1,1,1));
+    float pa = dot(a,axis), pb=dot(b,axis), pc=dot(c,axis);
+    return min(pa,min(pb,pc))>r || max(pa,max(pb,pc)) < -r;
+}
+
+bool BurpeTriangleCell(float3 a,float3 b,float3 c,int3 cell)
+{
+    float3 center=(float3)cell+0.5;
+    a-=center; b-=center; c-=center;
+    float3 lo=min(a,min(b,c)), hi=max(a,max(b,c));
+    if(any(lo>0.5+BURPE_COVERAGE_EPSILON)||any(hi< -0.5-BURPE_COVERAGE_EPSILON))return false;
+    float3 e[3]={b-a,c-b,a-c};
+    if(BurpeSeparated(cross(e[0],e[1]),a,b,c))return false;
+    [unroll] for(int i=0;i<3;i++)
+    {
+        float3 v=e[i];
+        if(BurpeSeparated(float3(0,v.z,-v.y),a,b,c)||
+           BurpeSeparated(float3(-v.z,0,v.x),a,b,c)||
+           BurpeSeparated(float3(v.y,-v.x,0),a,b,c))return false;
+    }
+    return true;
+}
+
+
+void BurpeFlag(uint value)
+{
+    uint ignored;
+    InterlockedOr(_BurpeError[0],value,ignored);
+}
+bool BurpePosition(uint index,out float3 result)
+{
+    result=0;
+    uint indexBytes,vertexBytes;
+    _BurpeIndexBytes.GetDimensions(indexBytes);
+    _BurpeVertexBytes.GetDimensions(vertexBytes);
+    uint offset=index*(uint)_BurpeIndexStride,wordOffset=offset&~3u;
+    if(indexBytes<4u||wordOffset>indexBytes-4u)return false;
+    uint word=_BurpeIndexBytes.Load(wordOffset);
+    uint raw=_BurpeIndexStride==2?((word>>((offset&2u)*8u))&65535u):word;
+    if(raw>2147483647u)return false;
+    // Avoid signed overflow before adding base vertex.
+    if(_BurpeBaseVertex>0&&raw>2147483647u-(uint)_BurpeBaseVertex)return false;
+    int vertex=(int)raw+_BurpeBaseVertex;
+    if(vertex<0||vertex>=_BurpeVertexCount)return false;
+    uint addr=(uint)vertex*(uint)_BurpePositionStride+(uint)_BurpePositionOffset;
+    if(vertexBytes<12u||addr>vertexBytes-12u)return false;
+    float4 p=float4(asfloat(_BurpeVertexBytes.Load3(addr)),1);
+    uint row=(uint)_BurpeInstance*3u;
+    result=float3(dot(_BurpeInstanceRows[row],p),dot(_BurpeInstanceRows[row+1],p),dot(_BurpeInstanceRows[row+2],p));
+    return all(isfinite(result));
+}
+[numthreads(4,4,4)]
+void ClearDirty(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id>=(uint)_BurpeResolution))return;
+    if(BurpeDirty((int3)id))_BurpeOccupancy[BurpeAddress((int3)id)]=0;
+}
+void BurpeVisit(float3 a,float3 b,float3 c,int3 p)
+{
+    if(BurpeDirty(p)&&BurpeTriangleCell(a,b,c,p))
+    {
+        uint ignored;
+        InterlockedOr(_BurpeOccupancy[BurpeAddress(p)],1u,ignored);
+    }
+}
+[numthreads(64,1,1)]
+void VoxelizeIndexed(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint tri=group.x+(uint)_BurpeTriangleOffset;
+    if(tri>=(uint)_BurpeTriangleCount)return;
+    uint index=(uint)_BurpeIndexStart+3u*tri;
+    float3 a,b,c;
+    bool va=BurpePosition(index,a),vb=BurpePosition(index+1,b),vc=BurpePosition(index+2,c);
+    if(!va||!vb||!vc){if(lane==0)BurpeFlag(1u);return;}
+    float3 lo=min(a,min(b,c)),hi=max(a,max(b,c));
+    if(any(hi< -BURPE_COVERAGE_EPSILON)||any(lo>(float)_BurpeResolution+BURPE_COVERAGE_EPSILON))return;
+    int3 first=(int3)floor(max(lo-BURPE_COVERAGE_EPSILON,0));
+    int3 last=(int3)floor(min(hi+BURPE_COVERAGE_EPSILON,(float)(_BurpeResolution-1)));
+    int3 extent=last-first+1;
+    if(any(extent<=0))return;
+    float3 normal=cross(b-a,c-a),absN=abs(normal);
+    uint axis=absN.x>=absN.y&&absN.x>=absN.z?0u:(absN.y>=absN.z?1u:2u);
+    if(absN[axis]<1e-8)
+    {
+        uint cells=(uint)(extent.x*extent.y*extent.z);
+        for(uint k=lane;k<cells;k+=64)
+        {
+            int3 p=first+int3(k%(uint)extent.x,(k/(uint)extent.x)%(uint)extent.y,k/(uint)(extent.x*extent.y));
+            BurpeVisit(a,b,c,p);
+        }
+        return;
+    }
+    uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+    float su=-normal[u]/normal[axis],sv=-normal[v]/normal[axis];
+    float radius=(0.5+BURPE_COVERAGE_EPSILON)*(abs(su)+abs(sv))+4*BURPE_COVERAGE_EPSILON;
+    uint columns=(uint)(extent[u]*extent[v]);
+    for(uint k=lane;k<columns;k+=64)
+    {
+        int3 p=first;
+        p[u]+=(int)(k%(uint)extent[u]);p[v]+=(int)(k/(uint)extent[u]);
+        float depth=a[axis]+su*((float)p[u]+0.5-a[u])+sv*((float)p[v]+0.5-a[v]);
+        float low=max(depth-radius,(float)first[axis]),high=min(depth+radius,(float)last[axis]+1);
+        if(low>high)continue;
+        int begin=max(first[axis],(int)floor(low-BURPE_COVERAGE_EPSILON));
+        int finish=min(last[axis],(int)floor(high+BURPE_COVERAGE_EPSILON));
+        for(int z=begin;z<=finish;z++){p[axis]=z;BurpeVisit(a,b,c,p);}
+    }
+}

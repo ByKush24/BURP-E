@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.3 — 2026-12-10
+
+- Connect live scene registry to an indexed GPU occupancy diagnostic.
+- Reuse occupancy and compact instance buffers, track dirty bricks and clipmap shifts, fail closed on unsupported geometry or GPU access errors.
+- Add full-rebuild offline reference and opt-in live GPU occupancy validation.
+- No active rendering, baking or temporal processing. Unity execution pending.
+
 ## 0.5.2 — 2026-12-10
 
 - Add live scene registry correctness baseline, shared mesh/material descriptors, light revisions and dirty brick tracking.

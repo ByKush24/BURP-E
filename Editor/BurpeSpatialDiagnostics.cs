@@ -144,7 +144,7 @@ namespace ByKush.BURPE.Editor
             }
             return true;
         }
-        private static int Compare(BurpeCellRegion bounds,Vector4[] triangles,uint[] actual,ref int checks)
+        internal static int Compare(BurpeCellRegion bounds,Vector4[] triangles,uint[] actual,ref int checks)
         {
             int occupied=0;var a=new D3[32];var b=new D3[32];
             for(int z=bounds.Min.z;z<bounds.Max.z;z++)

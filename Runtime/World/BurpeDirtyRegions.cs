@@ -40,15 +40,15 @@ namespace ByKush.BURPE
         public void MarkBounds(Bounds bounds,float cellSize,BurpeCellRegion volume,bool geometryChanged)
         {
             if(!(cellSize>0)||float.IsInfinity(cellSize))throw new ArgumentOutOfRangeException(nameof(cellSize));
-            Vector3 a=bounds.min/cellSize,b=bounds.max/cellSize;
+            Vector3 a=bounds.min,b=bounds.max;
             if(!Finite(a)||!Finite(b)){MarkAll(geometryChanged);return;}
             // Clip in double precision before integer conversion; boundary contact
             // conservatively dirties both adjacent cells.
             var lo=Vector3Int.zero;var hi=Vector3Int.zero;
             for(int k=0;k<3;k++)
             {
-                double l=Math.Max(volume.Min[k],Math.Floor((double)a[k]-0.00001));
-                double h=Math.Min(volume.Max[k],Math.Floor((double)b[k]+0.00001)+1);
+                double l=Math.Max(volume.Min[k],Math.Floor((double)a[k]/cellSize-0.00001));
+                double h=Math.Min(volume.Max[k],Math.Floor((double)b[k]/cellSize+0.00001)+1);
                 if(l>=h)return;
                 lo[k]=(int)l;hi[k]=(int)h;
             }
