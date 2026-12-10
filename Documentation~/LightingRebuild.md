@@ -25,3 +25,18 @@
 ## Implementation scope
 
 First reference backend: software triangle traversal on desktop GPU (vendor-independent shader model 4.5), editor-baked snapshot with textured material parameters, runtime lighting from scene lights, shared shadow visibility and diffuse transport diagnostic. Existing rigid renderer transforms and visibility are supported through CPU BVH refitting; changing the mesh or material contents or adding geometry requires a rebake. Skinned geometry, terrain, exact per-hit baked lighting and a surface cache need separate implementations; don't disguise them as already supported. Dedicated GPU BVH rebuild/refit and native URP indirect lighting ownership are follow-up engineering, not present by virtue of the references.
+
+
+## 0.4.1 rejection and replacement requirements
+
+User runtime feedback: unacceptable performance and visible noise, ordinary URP materials absent from reflection composition, and mandatory editor scene baking violates the requested dynamic workflow. Reject this backend as a gameplay implementation. Retain it only as a reference for geometry experiments.
+
+- Remove the mandatory scene bake and CPU world-triangle refit/upload path from the next gameplay backend. Register live renderers, geometry instances and materials at runtime, including spawn/despawn, transforms and supported deformation.
+- Investigate SRP Core UnifiedRayTracing in the installed 6000.6 package before writing another traversal implementation. Unity describes hardware and compute backends: https://discussions.unity.com/t/introducing-the-unifiedraytracing-api/1680597 and https://docs.unity.com/en-us/engine/6000.6/manual/whats-new/unity63 . Native RTAS and inline ray queries are another documented path: https://docs.unity.cn/6000.6/Documentation/ScriptReference/Rendering.RayTracingAccelerationStructure.html . Verify actual runtime API accessibility and build support, not just editor/baker usage.
+- Follow AMD's hybrid reference architecture rather than full-resolution brute-force shading: https://gpuopen.com/manuals/fidelityfx_sdk/samples/hybrid-reflections/ . Tile classification, ray lists, depth pyramid, selective world tracing, dedicated denoiser, and indirect dispatch are implementation requirements.
+- Use shared scene radiance caching for diffuse and specular hit shading, informed by https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine . Avoid evaluating every light and shadow ray at every full-resolution pixel.
+- Explicit receiver ownership for both normal URP Lit (metallic and specular workflows) and OpenPBR. Do not silently exclude metallic-workflow materials. Do not assume the GBuffer alone distinguishes all material models and environment flags.
+- No visual-quality claim without motion, roughness and one-object reflection tests. No gameplay performance claim without GPU pass timing at target resolutions. Target frame budgets: 8.33 ms total for 120 FPS, 16.67 ms total for 60 FPS; provisional incremental lighting budget 2–4 ms on reference midrange hardware, subject to baseline measurement.
+- Unity 6.7 documentation describes native realtime Surface Cache GI with hardware/compute fallback: https://docs.unity.com/en-us/engine/6000.7/manual/lighting-overview/direct-and-indirect-lighting/lightmapping/surface-cache-gi-introduction . Research its available source as reference; do not change the user's engine version without agreement.
+
+No new rendering code is implied by this research addendum.
