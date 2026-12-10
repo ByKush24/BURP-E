@@ -42,3 +42,14 @@ Finding: deterministic perspective-correct screen traversal is a candidate for v
 | ADR-007 | 120 FPS reference budget and lower tier quality | Goal, not measurement |
 
 No external source code was copied in this session. Paper/engine documentation used for design inspiration only. Maintain this register with specific source revisions and license checks as implementation progresses.
+
+
+## Session 0002 — pinned integration and conservative coverage
+
+- Unity Graphics source commit 47a1030e170cd7a860256e9cca094c8f99e0279f (URP manifest 17.6.0): https://github.com/Unity-Technologies/Graphics/tree/47a1030e170cd7a860256e9cca094c8f99e0279f . See Documentation~/URPIntegration.md for source paths, lines and native resource/stripping constraints. Source study only, no code copied. Actual installed revision not established.
+- Unity 6000.6 deferred passes: https://docs.unity.com/en-us/engine/6000.6/manual/render-pipelines/universal-render-pipeline/introduction/urp-concepts/rendering-paths/deferred-rendering-path/render-passes-deferred
+- Crassin and Green, Octree-Based Sparse Voxelization Using the GPU Hardware Rasterizer: https://research.nvidia.com/labs/rtr/publication/crassin2012voxelization/ . Research-only; dominant-axis rasterization candidate.
+- Schwarz and Seidel, Fast Parallel Surface and Solid Voxelization on GPUs: https://michael-schwarz.com/research/publ/2010/vox/ . Research-only; compute conservative overlap candidate.
+- Akenine-Moller triangle-box overlap references: https://fileadmin.cs.lth.se/cs/Personal/Tomas_Akenine-Moller/code/ . Author lists permissive terms for published code; no code imported or reliance on license wording in this session. Original generic SAT and polygon clipping reference authored instead.
+- ADR-005 remains open: native material-time ownership is preferred, minimal pinned source seam candidate requires owner approval and exact installed build test; do not use internal reflection or rely on stripped keywords.
+- ADR-006 remains open: compare portable raster and compute voxelization using independent CPU reference; deterministic directional premultiplied mip is a candidate, not a validated GPU path.

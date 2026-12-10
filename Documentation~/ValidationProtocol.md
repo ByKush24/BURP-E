@@ -1,0 +1,15 @@
+# Reference benchmark and visual validation protocol
+
+Session 0002, protocol authored, no captures performed. Use 1920×1080 native scale 1, DX12, standalone development player and a comparable release player when profiling overhead matters. Reference RTX 3060 Laptop 6 GB; record TGP, driver, clocks, temperatures, AC power, CPU, RAM, Unity and URP version, commit, graphics settings, active renderer features, resolution and scene hash. Vulkan/AMD use the identical protocol. Disable VSync, frame cap, TAA, jitter, upscaling, frame generation, dynamic resolution and unrelated experimental effects. Preserve identical native shadow/direct-light settings in A/B.
+
+## Fixtures
+
+F00 empty scene/no-op feature: assert no visual change and no GPU work beyond diagnostic opt-in. F01 material ramp: scalar and generated linear RGBA roughness values 0,.2,.4,.6,.8,1; metallic/specular URP and OpenPBR; compare material-time values against expected channels. F02 sealed room: thin walls, door, outdoor sunlight; inspect raw occupancy and directional opacity, then GI; no unaccounted leak. F03 one colored wall and one emissive patch: switch light/emission off/on and move them; compare same-frame validity. F04 one green cube behind camera, one orange cube in view, mirror/rough floor/spheres: move and remove green cube; no duplicate object silhouettes or screen-edge black dropout. F05 spawn/despawn/disable, transform, LOD/material swap and camera teleport: compare dirty bounds and valid masks against reference. F06 indoor/outdoor FPS camera path with weapon and fast turn: inspect raw and composite lighting for grain, smearing, stale cache, aliasing. F07 stress: 1k/10k objects and moving lights, record costs, residency and overflow fallback.
+
+## Measurement
+
+Three matched A/B captures, 30 seconds warmup then 60 seconds recorded. Record median/p95/p99 CPU main/render thread and GPU frame ms, 1% low FPS, per-pass GPU timings, persistent/transient VRAM, initialization and teleport spikes separately. Report target versus actual; 120 FPS requires CPU and GPU to fit 8.33 ms, not sum them as serial. Base rendering must fit its own budget. No target measured here. If a profiler cannot return GPU timings, mark missing, never substitute CPU stopwatch. Capture lossless linear HDR where possible and normal displayed color; compare same exposure and post-processing. Keep motion sequences, raw debug buffers and metadata with paths in session log.
+
+## Independent CPU reference
+
+Tools~/reference/spatial-reference.mjs is dependency-free Node-compatible code for conservative triangle/box overlap, independent polygon clipping, ring addressing, disjoint dirty regions and premultiplied directional reduction. It is deliberately not executed in a player or treated as a GPU benchmark. Run with Node: node Tools~/reference/spatial-reference.mjs. Later GPU readback fixtures must match the independent oracle for boundary and ordinary cases. Floating-point tolerances need GPU-specific qualification; avoid exact equality near contact. Current double precision tests establish mathematical behavior only.

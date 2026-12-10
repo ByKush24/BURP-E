@@ -69,3 +69,8 @@ Low: 2 cascades, 32^3 candidate, quarter-res diffuse, basic deterministic SSR an
 ## I. Unresolved decisions (must be closed by roadmap gates)
 
 D01 exact native indirect-light ownership and compatibility with stock Lit/OpenPBR; D02 voxelization path and deterministic reduction; D03 clipmap formats/directional packing; D04 runtime registration APIs and deformation strategy; D05 source of off-screen shadow visibility; D06 spatial reconstruction kernel; D07 optional precise world ray API; D08 low-end reference GPU and baseline scene; D09 texture/material mapping and texture residency; D10 whether portable Vulkan meets same quality/performance on tested drivers. No production code implied by this proposal.
+
+
+## Session 0002 integration finding
+
+See [URP source qualification](Documentation~/URPIntegration.md). Native GBuffer already includes emission and indirect light; the native replacement resources are internal and variants can strip in player builds. Prefer a minimal, explicitly approved version-pinned provider seam before material BRDF evaluation, or an owned indirect stage with separately stored terms. No after-color correction. Exact installed source and build qualification still pending. The CPU [reference suite](Tools~/reference/spatial-reference.mjs) establishes triangle coverage, clipmap addressing and directional reduction math; it does not select the final GPU implementation.

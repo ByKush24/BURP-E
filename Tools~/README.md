@@ -1,0 +1,8 @@
+# Developer tools
+
+These tools are outside the Unity player/runtime. Node 18+:
+
+- `node Tools~/reference/spatial-reference.mjs`: mathematical correctness reference.
+- `node Tools~/audit-urp.mjs "D:\\Unity\\Projects\\TestGrnds"`: read-only installed URP source inventory. Supply the actual project path.
+
+Neither requires a bake, performs a lighting change, or substitutes for Unity compilation and GPU measurements.
