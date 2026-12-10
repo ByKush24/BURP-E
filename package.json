@@ -1,8 +1,8 @@
 {
   "name": "com.bykush.burpe",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "displayName": "BURP-E",
-  "description": "ByKush's Universal Render Pipeline Extension",
+  "description": "Spatial real-time rendering extension for Unity URP (architecture reset; planning only)",
   "unity": "6000.6",
   "dependencies": {
     "com.unity.render-pipelines.universal": "17.6.0"
