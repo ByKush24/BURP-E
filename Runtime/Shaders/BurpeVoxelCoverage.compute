@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+// Isolated conservative coverage diagnostic. Coordinates are in voxel units.
+// No material resolve, lighting or camera bindings. Closed cell contact is occupied.
+#pragma kernel ClearRegion
+#pragma kernel RasterTriangles
+#pragma kernel RasterProjected
+#pragma kernel ReduceDirectional
+
+StructuredBuffer<float4> _BurpeTriangles; // 3 float4 per triangle
+RWStructuredBuffer<uint> _BurpeOccupancy;
+int _BurpeResolution;
+int _BurpeTriangleCount;
+int _BurpeTriangleOffset;
+int3 _BurpeRegionMin;
+int3 _BurpeRegionSize;
+static const float BURPE_COVERAGE_EPSILON = 0.00001;
+
+uint BurpeRingAddress(int3 p)
+{
+    int n = _BurpeResolution;
+    int3 q = ((p % n) + n) % n;
+    return (uint)(q.x + n * (q.y + n * q.z));
+}
+
+bool BurpeSeparated(float3 axis, float3 a, float3 b, float3 c)
+{
+    // Inflate the box, not the triangle. Works for zero-length axes too.
+    float r = (0.5 + BURPE_COVERAGE_EPSILON) * dot(abs(axis), float3(1,1,1));
+    float pa = dot(a,axis), pb=dot(b,axis), pc=dot(c,axis);
+    return min(pa,min(pb,pc))>r || max(pa,max(pb,pc)) < -r;
+}
+
+bool BurpeTriangleCell(float3 a,float3 b,float3 c,int3 cell)
+{
+    float3 center=(float3)cell+0.5;
+    a-=center; b-=center; c-=center;
+    float3 lo=min(a,min(b,c)), hi=max(a,max(b,c));
+    if(any(lo>0.5+BURPE_COVERAGE_EPSILON)||any(hi< -0.5-BURPE_COVERAGE_EPSILON))return false;
+    float3 e[3]={b-a,c-b,a-c};
+    if(BurpeSeparated(cross(e[0],e[1]),a,b,c))return false;
+    [unroll] for(int i=0;i<3;i++)
+    {
+        float3 v=e[i];
+        if(BurpeSeparated(float3(0,v.z,-v.y),a,b,c)||
+           BurpeSeparated(float3(-v.z,0,v.x),a,b,c)||
+           BurpeSeparated(float3(v.y,-v.x,0),a,b,c))return false;
+    }
+    return true;
+}
+
+[numthreads(4,4,4)]
+void ClearRegion(uint3 tid:SV_DispatchThreadID)
+{
+    if(any(tid >= (uint3)_BurpeRegionSize))return;
+    _BurpeOccupancy[BurpeRingAddress(_BurpeRegionMin+(int3)tid)]=0;
+}
+
+// One group per triangle. Threads cooperate over the clipped triangle AABB.
+// This is a correctness baseline; a very large diagonal triangle can be expensive.
+void BurpeRasterAabb(uint tri,uint lane)
+{
+    if(tri >= (uint)_BurpeTriangleCount)return;
+    float3 a=_BurpeTriangles[tri*3].xyz;
+    float3 b=_BurpeTriangles[tri*3+1].xyz;
+    float3 c=_BurpeTriangles[tri*3+2].xyz;
+    float3 lo=min(a,min(b,c)),hi=max(a,max(b,c));
+    int3 end=_BurpeRegionMin+_BurpeRegionSize;
+    if(any(hi<(float3)_BurpeRegionMin-BURPE_COVERAGE_EPSILON)||
+       any(lo>(float3)end+BURPE_COVERAGE_EPSILON))return;
+    // Clamp floats before integer conversion: far outside triangles cannot overflow.
+    int3 first=(int3)floor(max(lo-BURPE_COVERAGE_EPSILON,(float3)_BurpeRegionMin));
+    int3 last=(int3)floor(min(hi+BURPE_COVERAGE_EPSILON,(float3)(end-1)));
+    int3 extent=last-first+1;
+    if(any(extent<=0))return;
+    uint cells=(uint)(extent.x*extent.y*extent.z);
+    for(uint k=lane;k<cells;k+=64)
+    {
+        int3 p=first+int3(k%(uint)extent.x,(k/(uint)extent.x)%(uint)extent.y,k/(uint)(extent.x*extent.y));
+        if(BurpeTriangleCell(a,b,c,p))
+        {
+            uint ignored;
+            InterlockedOr(_BurpeOccupancy[BurpeRingAddress(p)],1u,ignored);
+        }
+    }
+}
+
+[numthreads(64,1,1)]
+void RasterTriangles(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    BurpeRasterAabb(group.x+(uint)_BurpeTriangleOffset,lane);
+}
+
+// Dominant-axis projected compute candidate. Each lane visits projected
+// columns; only the triangle-plane depth interval is visited in a column.
+// SAT still verifies every candidate, so projection cannot create false hits.
+// Degenerate triangles fall back to the AABB baseline.
+[numthreads(64,1,1)]
+void RasterProjected(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint tri=group.x+(uint)_BurpeTriangleOffset;
+    if(tri >= (uint)_BurpeTriangleCount)return;
+    float3 a=_BurpeTriangles[tri*3].xyz;
+    float3 b=_BurpeTriangles[tri*3+1].xyz;
+    float3 c=_BurpeTriangles[tri*3+2].xyz;
+    float3 normal=cross(b-a,c-a),absN=abs(normal);
+    uint axis=absN.x>=absN.y&&absN.x>=absN.z?0u:(absN.y>=absN.z?1u:2u);
+    if(absN[axis]<1e-8){BurpeRasterAabb(tri,lane);return;}
+    uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+    float3 lo=min(a,min(b,c)),hi=max(a,max(b,c));
+    int3 end=_BurpeRegionMin+_BurpeRegionSize;
+    if(any(hi<(float3)_BurpeRegionMin-BURPE_COVERAGE_EPSILON)||
+       any(lo>(float3)end+BURPE_COVERAGE_EPSILON))return;
+    int3 first=(int3)floor(max(lo-BURPE_COVERAGE_EPSILON,(float3)_BurpeRegionMin));
+    int3 last=(int3)floor(min(hi+BURPE_COVERAGE_EPSILON,(float3)(end-1)));
+    int3 extent=last-first+1;
+    if(any(extent<=0))return;
+    float slopeU=-normal[u]/normal[axis],slopeV=-normal[v]/normal[axis];
+    float radius=(0.5+BURPE_COVERAGE_EPSILON)*(abs(slopeU)+abs(slopeV))+4*BURPE_COVERAGE_EPSILON;
+    uint columns=(uint)(extent[u]*extent[v]);
+    for(uint k=lane;k<columns;k+=64)
+    {
+        int3 p=first;
+        p[u]+=(int)(k%(uint)extent[u]);
+        p[v]+=(int)(k/(uint)extent[u]);
+        float z=a[axis]+slopeU*((float)p[u]+0.5-a[u])+slopeV*((float)p[v]+0.5-a[v]);
+        float low=max(z-radius,(float)first[axis]);
+        float high=min(z+radius,(float)last[axis]+1);
+        if(low>high)continue;
+        int begin=max(first[axis],(int)floor(low-BURPE_COVERAGE_EPSILON));
+        int finish=min(last[axis],(int)floor(high+BURPE_COVERAGE_EPSILON));
+        for(int depth=begin;depth<=finish;depth++)
+        {
+            p[axis]=depth;
+            if(BurpeTriangleCell(a,b,c,p))
+            {
+                uint ignored;
+                InterlockedOr(_BurpeOccupancy[BurpeRingAddress(p)],1u,ignored);
+            }
+        }
+    }
+}
+
+// Each input group is eight premultiplied linear radiance/opacity children.
+// Each output group is +X,-X,+Y,-Y,+Z,-Z. Positive sign travels low to high.
+StructuredBuffer<float4> _BurpeMipChildren;
+RWStructuredBuffer<float4> _BurpeMipParents;
+int _BurpeMipCaseCount;
+[numthreads(64,1,1)]
+void ReduceDirectional(uint3 dispatchId:SV_DispatchThreadID)
+{
+    uint tid=dispatchId.x;
+    uint caseIndex=tid/6, direction=tid%6;
+    if(caseIndex >= (uint)_BurpeMipCaseCount)return;
+    uint axis=direction/2, bit=1u<<axis;
+    float4 sum=0;
+    [unroll] for(uint i=0;i<8;i++)
+    {
+        if((i&bit)!=0)continue;
+        uint nearIndex=(direction&1u)==0?i:i+bit;
+        uint farIndex=(direction&1u)==0?i+bit:i;
+        float4 front=_BurpeMipChildren[caseIndex*8+nearIndex];
+        float4 back=_BurpeMipChildren[caseIndex*8+farIndex];
+        sum+=front+(1-front.a)*back;
+    }
+    _BurpeMipParents[tid]=sum*0.25;
+}

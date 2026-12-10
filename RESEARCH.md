@@ -53,3 +53,8 @@ No external source code was copied in this session. Paper/engine documentation u
 - Akenine-Moller triangle-box overlap references: https://fileadmin.cs.lth.se/cs/Personal/Tomas_Akenine-Moller/code/ . Author lists permissive terms for published code; no code imported or reliance on license wording in this session. Original generic SAT and polygon clipping reference authored instead.
 - ADR-005 remains open: native material-time ownership is preferred, minimal pinned source seam candidate requires owner approval and exact installed build test; do not use internal reflection or rely on stripped keywords.
 - ADR-006 remains open: compare portable raster and compute voxelization using independent CPU reference; deterministic directional premultiplied mip is a candidate, not a validated GPU path.
+
+
+## Session 0003
+
+Unity 6000.6 scripting reference: https://docs.unity.cn/6000.6/Documentation/ScriptReference/ComputeShader.Dispatch.html ; https://docs.unity.cn/6000.6/Documentation/ScriptReference/SystemInfo.IsFormatSupported.html ; https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/systeminfo . Use GraphicsFormatUsage overload and explicit kernel sizes. Structured uint atomic OR diagnostic and dominant-axis projected enumeration implemented from general geometric principles, no third-party code. ADR-006 still pending GPU timing and precision qualification; see Documentation~/SpatialDiagnostics.md.

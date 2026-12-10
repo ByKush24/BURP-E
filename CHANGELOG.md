@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 — 2026-12-10
+
+- Add isolated spatial GPU diagnostic kernels, clipmap math and capability report.
+- Compare conservative AABB and dominant-axis projected coverage against independent CPU reference.
+- Add opt-in Unity editor readback harness and directional radiance reduction prototype.
+- No automatic rendering, camera modification, scene bake or temporal processing. Unity compilation and GPU validation pending.
+
 ## 0.5.0 — 2026-12-10
 
 - Clean planning reset: remove all previous runtime/editor rendering implementation from main.

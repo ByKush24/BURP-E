@@ -1,0 +1,11 @@
+{
+  "name": "ByKush.BURPE.Editor",
+  "rootNamespace": "ByKush.BURPE.Editor",
+  "references": [
+    "ByKush.BURPE.Runtime"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}

@@ -6,7 +6,7 @@ A modular, real-time desktop rendering extension for Unity URP, built around spa
 
 ## Status
 
-**0.5.0 — architecture reset.** This is a planning-stage Unity package with offline mathematical reference and source-audit tools. No renderer, shader, bake tool or lighting effect is shipped on this branch yet. OpenPBR-Realtime remains a separate, untouched material package.
+**0.5.1 — isolated spatial diagnostics.** Offline reference and source-audit tools plus opt-in GPU compute/readback diagnostics are available. No automatic renderer feature, scene bake or active lighting effect. Unity compilation and GPU validation pending. OpenPBR-Realtime remains a separate, untouched material package.
 
 ## Project documents
 
@@ -19,6 +19,7 @@ A modular, real-time desktop rendering extension for Unity URP, built around spa
 - [logs/](logs/): append-only, detailed session records.
 - [URP integration evidence](Documentation~/URPIntegration.md) and [validation protocol](Documentation~/ValidationProtocol.md).
 - [Developer tools](Tools~/README.md): offline reference tests and read-only installed-source audit.
+- [Spatial diagnostics](Documentation~/SpatialDiagnostics.md): coverage kernels, clipmap logic and validation.
 
 ## Supported target
 
