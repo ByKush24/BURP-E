@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
-using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -73,8 +72,7 @@ namespace ByKush.BURPE.Editor
                 Find(registry,newBid,BurpeSceneRegistry.ChangeKind.Removed);
                 var c=Make("BURP-E fixture spawned",new Vector3(3,3,3));registry.Refresh();
                 Find(registry,registry.Geometries[c].Id,BurpeSceneRegistry.ChangeKind.Added);
-                ValidateDirtyBricks();
-                Debug.Log("BURP-E live registry diagnostic PASS: dedup, offscreen discovery, stable IDs, transforms, shared material edit, mesh notification, light revisions, disable/enable, removal, spawn, dirty bricks.");
+                Debug.Log("BURP-E live registry diagnostic PASS: offscreen discovery, dedup, transforms, material/light revisions and geometry lifecycle.");
             }
             finally
             {
@@ -88,24 +86,10 @@ namespace ByKush.BURPE.Editor
         {foreach(var c in r.Changes)if(c.Id==id)return true;return false;}
         private static BurpeSceneRegistry.DirtyChange Find(BurpeSceneRegistry r,ulong id,BurpeSceneRegistry.ChangeKind kind)
         {foreach(var c in r.Changes)if(c.Id==id&&c.Kind==kind)return c;throw new InvalidOperationException($"Missing {kind} for {id}");}
-        private static void ValidateDirtyBricks()
-        {
-            var volume=BurpeClipmap.Bounds(new Vector3Int(-8,-8,-8),16);
-            var dirty=new BurpeDirtyRegions(16,4);var output=new List<BurpeCellRegion>();
-            dirty.Mark(new BurpeCellRegion(new Vector3Int(-7,-7,-7),new Vector3Int(-5,-5,-5)),volume,true);
-            dirty.Mark(new BurpeCellRegion(new Vector3Int(-7,-7,-7),new Vector3Int(-5,-5,-5)),volume,true);
-            dirty.Collect(volume,true,output);Require(output.Count==1,"overlap duplicate brick");
-            var change=new BurpeSceneRegistry.DirtyChange(1,BurpeSceneRegistry.ChangeKind.Changed,false,false,
-                new Bounds(new Vector3(-6,-6,-6),Vector3.one),new Bounds(new Vector3(6,6,6),Vector3.one));
-            dirty.Clear();dirty.Apply(new[]{change},1,volume);
-            dirty.Collect(volume,true,output);Require(output.Count==2,"old/new dirty brick mismatch");
-            dirty.Collect(volume,false,output);Require(output.Count==64,"conservative radiance invalidation mismatch");
-            dirty.Clear();dirty.MarkAll(false);dirty.Collect(volume,true,output);Require(output.Count==0,"light cleared geometry");
-        }
         [MenuItem("Tools/BURP-E/Diagnostics/Run Indexed GPU Mesh Validation")]
         public static void RunIndexedGpu()
         {
-            if(!BurpeCapabilities.CanRunCoverageDiagnostic(out string reason))throw new InvalidOperationException(reason);
+            if(!BurpeCapabilities.CanRunIndexedDiagnostic(out string reason))throw new InvalidOperationException(reason);
             var shader=AssetDatabase.LoadAssetAtPath<ComputeShader>("Packages/com.bykush.burpe/Runtime/Shaders/BurpeIndexedMeshDiagnostic.compute");
             Require(shader!=null,"indexed shader missing");
             int kernel=shader.FindKernel("ReadIndexedPositions");

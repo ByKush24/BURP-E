@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Preserve the retired implementation on `legacy/0.5.3-voxel-surfaces`.
+- Replace the active lighting direction with world-space diffuse GI and SSR-first hybrid reflections.
+- Add a reflective shadow-map diffuse prototype, an indirect-only preview and an off-camera transport fixture.
+
 ## 0.5.3 — 2026-12-10
 
 - Connect live scene registry to an indexed GPU occupancy diagnostic.

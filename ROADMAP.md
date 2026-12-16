@@ -1,129 +1,107 @@
 # BURP-E development roadmap
 
-Version 1.0 of plan, 2026-12-10. Work package IDs are permanent. The progress file is the source of execution status; this document specifies acceptance. Batches may be combined only when dependencies and tests are satisfied. No SSR-first development.
+Corrected in Session 0007. Existing IDs and the 61-goal denominator are retained. Retired work at those IDs is historical evidence only. Track execution and qualification in [PROGRESS.md](PROGRESS.md). Authored, compiled, validated and benchmarked are separate states.
 
-## Status vocabulary
-
-NOT STARTED -> IN PROGRESS -> IMPLEMENTED (source exists) -> COMPILED (Unity target verified) -> VALIDATED (functional and visual gates pass) -> BENCHMARKED (measured target). BLOCKED and REJECTED are explicit states. Documentation-only work can be COMPLETE. A runtime package cannot be marked complete solely because it was committed. Regressions reopen the relevant ID.
-
-## Phase 00 — architecture and experimental contract
+## Phase 00 — product, evidence and integration
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 00.01 | Archive rejected renderer and reset active package | Exact old main reachable via legacy branch; new main has no old runtime/editor implementation; license/package identity preserved |
-| 00.02 | Adopt product contract, research, roadmap and session logs | Goals, architecture, research, progress and append-only logs exist with sources, decisions and unresolved items |
-| 00.03 | Qualify exact engine integration | Inspect installed URP 17.6 source and sample, record GBuffer packing, native probe/GI ownership, compute features, shadow resources, render event order, stencil and material flags; choose safe composition seam or document blocker |
-| 00.04 | Create performance and image reference protocol | Fixed scene/camera paths, native 1080p, TAA/upscalers off, reference hardware and driver settings, CPU/GPU timing, noise/leak/ghost acceptance, traceable captures |
-| 00.05 | Audit reusable algorithms and licenses | Source/provenance register, SPDX/NOTICE for code reused, classify research-only material, decide voxelization candidates and fallback matrix |
-
-Gate G00: owner-approved core goals; exact API contract verified against installed package; measurable baseline and known integration seam. No visible lighting effect before this gate; isolated diagnostics allowed.
+| 00.01 | Preserve retired implementations | Exact prior heads retained on legacy branches; package identity and license preserved |
+| 00.02 | Correct product contract and roadmap | Requirements, chosen candidate, source evidence and append-only logs agree |
+| 00.03 | Qualify installed URP ownership | Verify GBuffer and current-frame buffer availability, flags, variant stripping and a native indirect replacement seam |
+| 00.04 | Baseline protocol | Reproducible native 1080p capture, exact scene/settings, motion routes, GPU timing and image criteria |
+| 00.05 | Candidate and license audit | Compare 3D support, history, scene updates, costs and licensing; record imported code notices |
 
 ## Phase 01 — core and measurement
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 01.01 | Create runtime/editor/test assemblies, metadata and package layout | Clean install/update, compile in exact Unity version, no missing shader/script references in fresh project |
-| 01.02 | Renderer feature, camera filtering, RenderGraph frame resources | Disabled/empty feature makes no visual change and records no unnecessary GPU work; Deferred+ and multiple cameras safe |
-| 01.03 | Capabilities and platform layer | Report compute/format/UAV/3D texture limits and optional RT, enforce safe fallback; no vendor assumption |
-| 01.04 | GPU resource ownership and scheduling | Resource names, explicit read/write access, per-camera/world ownership, disposal and resize/domain reload tests |
-| 01.05 | Profiling harness and fixtures | GPU markers per pass, CPU markers, timings/memory export; empty renderer A/B baseline; test scene factory does not require bake |
-| 01.06 | Validate GBuffer material readback | Linear texture ramp, URP metallic/specular and OpenPBR, normals, flags, depth, render scale; unsupported classification documented |
+| 01.01 | Package assemblies and metadata | Fresh install and player compilation in the target Unity version |
+| 01.02 | Renderer integration lifecycle | Scoped cameras, RenderGraph and disabled parity in Deferred+ and Deferred |
+| 01.03 | Capability reporting | GPU formats, platform constraints and safe fallback reported |
+| 01.04 | Resource ownership | Validated allocation, release, resizing and exception/domain-reload behavior |
+| 01.05 | Profiling and fixtures | GPU markers, A/B timings, memory export and reproducible fixtures |
+| 01.06 | Receiver material data | Verify stock Lit/OpenPBR normal, BRDF data and flags at the selected seam |
 
-Gate G01: compile and no-op rendering parity; baseline timing and memory recorded. Resource/shader bindings reviewed against actual Unity headers.
-
-## Phase 02 — automatic world registry and GPU geometry
+## Phase 02 — live world metadata
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 02.01 | Runtime scene registration and stable instance IDs | Existing/offscreen objects, spawn/despawn, enable/disable, additive scenes, transform changes, no per-object authoring |
-| 02.02 | Mesh/submesh GPU access and deduplication | Shared mesh data cached once, valid indices/topologies and transforms including non-uniform/negative scale; no full CPU triangle rebuild/upload each frame |
-| 02.03 | Material descriptor contract | Standard Lit/OpenPBR texture maps, channels, scalar fallbacks, independent UVs, linear color, material swaps/overrides; unsupported custom shaders reported |
-| 02.04 | Light registry and revisions | Directional, point, spot, emissive changes; runtime updates even if outside view; bounded work and correct removal |
-| 02.05 | Geometry variants | Terrain, skinned meshes, LOD transitions, instanced renderers: validate each or record explicit unsupported state with native fallback |
-| 02.06 | Dirty regions and change tracking | Old/new bounds, invalidation on move/remove, version counters, camera-independent registry; CPU profiling with 1k/10k objects |
+| 02.01 | Scene registration | Stable live identity, offscreen discovery, spawn/removal and additive scenes |
+| 02.02 | Shared mesh access | Deduplicated indexed geometry across rigid transforms and material slots |
+| 02.03 | Material descriptors | Scalar and texture paths with explicit unsupported states and revision tracking |
+| 02.04 | Light tracking | Dynamic lights, emissive changes, bounds and correct removal |
+| 02.05 | Geometry variants | Qualify or explicitly fall back for skinning, terrain, LOD and overrides |
+| 02.06 | Change tracking | Correct old/new bounds, no stale output and measured update costs |
 
-Gate G02: live world metadata correct, no mandatory bake. Unsupported classes visible in diagnostics, not silently ignored. Measure registry overhead.
-
-## Phase 03 — GPU voxelization and clipmaps
+## Phase 03 — world-space surface sampling
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 03.01 | Choose raster vs compute conservative voxelization | Compare isolated implementation candidates, coverage correctness, portability and GPU timings; justify selected backend |
-| 03.02 | Integer clipmap addressing and storage | 1 cascade first, wrap/negative coordinates/teleports, validity masks, explicit resource limits and format tests |
-| 03.03 | Conservative triangle coverage | Thin diagonal wall, overlapping geometry, sub-voxel geometry and transformed mesh tests; no unexplained holes |
-| 03.04 | Deterministic attribute/opacity reduction | Concurrent writers give consistent results; alpha clip and material channels preserved; verify GPU readback against fixture |
-| 03.05 | Static/dynamic dirty updates | Moving cube leaves no stale occupancy; new objects appear; changed bounds cleared and regenerated; no editor scene bake |
-| 03.06 | Cascades and overlap | 2/3 levels, snapped origins, wrap, stable transitions; invalid regions never sampled |
-| 03.07 | Directional opacity and debug | Display slices, occupancy, normals, dirty regions, validity and cascade bounds; thin-wall leakage fixture |
-| 03.08 | Cost and memory gate | Measure full init, steady state, motion, spawn burst, teleport, worst dirty region; budget and overflow strategy recorded |
+| 03.01 | Select and qualify baseline sampling | Compare RSM, probes and 3D cascades against real scene and hardware evidence |
+| 03.02 | Light-space world surface capture | Verify positions, normals and flux, including off-camera surfaces |
+| 03.03 | Light-to-source visibility | Nearest samples and valid blockers in light view, with shadow tests |
+| 03.04 | Capture validity and fallback | Unsupported or failed work clears diagnostic output and recovers cleanly |
+| 03.05 | Dynamic capture updates | Movement, light and material changes rebuild; unchanged world data is reused |
+| 03.06 | Coverage for larger scenes and emitters | Qualify capture placement, light coverage and sources missed by one light view |
+| 03.07 | Inspect captures | Inspect raw data and an indirect-only view, including invalid-state feedback |
+| 03.08 | Sampling budget | Profile update latency, coverage, GPU time and peak memory at representative scale |
 
-Gate G03: accurate live world occupancy with SSR nonexistent; report actual memory, timings and failure behavior.
-
-## Phase 04 — light injection and spatial radiance
+## Phase 04 — world radiance and visibility
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 04.01 | Surface data and linear radiometric contract | Albedo, emission, normal, opacity, light units and precision tests; no sRGB double conversion |
-| 04.02 | Directional light + sky injection | Sun and ambient change in runtime; correct dark/bright sides and blocked sky |
-| 04.03 | Local light binning/injection | Point/spot lights move, toggle, change color/range; offscreen emitters and bounded dispatch cost |
-| 04.04 | World visibility | Conservative directional opacity or verified selective shadow tracing; sealed room and moving occluder test |
-| 04.05 | Directional radiance storage and mips | Opacity-aware prefilter, no ordinary cross-wall averaging; HDR range and mip transitions checked |
-| 04.06 | Emissive and invalidation | Emissive texture contributes; removed or moved source cannot leave stale radiance; no frame averaging |
-| 04.07 | Debug and performance | Raw radiance/visibility/directional mips, isolated measurement and update latency under scene changes |
+| 04.01 | Linear diffuse input contract | Validate base/diffuse tint, emission, normal, precision and texture policies |
+| 04.02 | Directional and sky sources | Runtime light direction, intensity and sky coverage with plausible output |
+| 04.03 | Local lights | Qualify bounded point/spot sources, masks and changes |
+| 04.04 | Secondary visibility | Thin wall, sealed room and moving occluder tests; explicit leakage limits |
+| 04.05 | World radiance representation | Profile practical sample/cache placement and broad-lobe filtering without temporal dependency |
+| 04.06 | Emission and invalidation | Dynamic/off-camera emitters, masked/occluded cases and correct removal |
+| 04.07 | Lighting diagnostics and profiling | Capture raw radiance, visibility and pass-specific timings |
 
-Gate G04: lit world field reacts to light and geometry without screen history; raw voxel/radiance buffers validated and within revised measured budget.
-
-## Phase 05 — diffuse GI and integration (first visible lighting)
+## Phase 05 — diffuse GI and composition
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 05.01 | Deterministic cone transport | Fixed spatial directions and normalized weights; constant-radiance/black-room analytical tests, opacity termination and cascade transition |
-| 05.02 | Half/quarter-res diffuse buffer | World-space bounce independent of camera visibility; linear HDR, no final-color feedback or history |
-| 05.03 | Spatial reconstruction | Edge-aware depth/normal/material upsample; fine detail preserved, thin object and first-person silhouette tests |
-| 05.04 | Indirect ownership integration | Verified native GI hook or approved explicit URP layer; direct light/emission unaffected, no double-counting probes/APV/lightmaps/AO |
-| 05.05 | Scene qualification | Indoor/outdoor, doorway, colored walls, emissive objects, moving light/occluder, camera cut; no leakage beyond agreed tolerance |
-| 05.06 | GI performance | A/B timings, current-frame updates, 1% low/p95 and peak VRAM; revise quality presets based on measurement |
+| 05.01 | One-bounce world transport | Verify receiver orientation, source distance, energy approximation and current-frame independence |
+| 05.02 | Isolated diffuse result | Off-camera bounce in a linear HDR diagnostic without camera-color feedback |
+| 05.03 | Spatial reconstruction | Profile edge-aware reconstruction without temporal accumulation |
+| 05.04 | Native indirect ownership | Replace only authorized indirect terms; verify probes, lightmaps/APV and native direct/emission parity |
+| 05.05 | Scene qualification | Indoor/outdoor, moving lights/objects, offscreen emitters, occlusion and motion fixtures |
+| 05.06 | GI performance | Standalone A/B GPU timing and memory against the scalable budget |
 
-Gate G05: dynamic one-bounce GI visually validated without temporal accumulation and with acceptable cost. Do not proceed to SSR as a substitute for failed world lighting.
+## Phase 06 — SSR-first hybrid reflections
 
-## Phase 06 — world specular and hybrid reflections
-
-| ID | Work | Acceptance |
-|---|---|---|
-| 06.01 | World-space glossy cone sampling | Roughness-dependent aperture/mip, continuous material response, offscreen colored geometry, no discrete repeated silhouettes |
-| 06.02 | BRDF and specular ownership | URP metallic/specular and OpenPBR, Fresnel/roughness/AO once, environment-off flags handled, native probe fallback |
-| 06.03 | Sharp reflection policy | Precisely define non-RT fallback, evaluate optional selective hardware/compute triangle queries; no coarse-voxel perfect-mirror claim |
-| 06.04 | Current-frame depth pyramid | Reversed Z, projection, resolution, mip dimensions, camera types and conservative reduction tests |
-| 06.05 | Deterministic screen tracing | Perspective-correct DDA/Hi-Z, hit refinement, facing/depth validation, offscreen fallback; no stochastic or temporal sequence |
-| 06.06 | Unified hit/radiance resolve | Confidence blend one representation per query; no duplicate object image, no black edge dropout, no self-feedback |
-| 06.07 | Spatial specular reconstruction | Material-aware filtering/upsample, preserve mirror clarity and roughness lobe, no full-image blur |
-| 06.08 | Optional precise backend | Hardware capability gate and independent benchmarks on NVIDIA/AMD where supported; core remains valid without it |
-| 06.09 | Reflections acceptance | One green cube (visible/offscreen), one orange cube, mirrors, gold sphere, roughness ramp, AK motion, removal, screen edges, fully rough floor; compare to native and references |
-
-Gate G06: stable plausible hybrid reflection, not necessarily exact arbitrary offscreen mirrors. World-only path remains independently testable. No reliance on temporal reconstruction.
-
-## Phase 07 — visibility, presets and release qualification
+Qualify current-frame depth and SSR hit acceptance first. Use the measured miss workload to size and choose the world fallback.
 
 | ID | Work | Acceptance |
 |---|---|---|
-| 07.01 | Spatial-only AO | Evaluate XeGTAO or alternative with fixed sampling, no TAA dependence; integrate indirect visibility once |
-| 07.02 | Contact shadows | Evaluate deterministic local shadow refinement with existing URP shadows; no shadow double-darkening |
-| 07.03 | Quality presets | Low/Balanced/High explicitly define resolution, cascades, cone count, trace policy and budget; unsupported resources degrade safely |
-| 07.04 | Performance pass | GPU profiler, RenderGraph viewer, memory peak, CPU registry; native 1080p standalone measurements and no frame generation |
-| 07.05 | API/vendor compatibility | DX12 NVIDIA reference, AMD comparable system, Vulkan compute qualification; document absent hardware rather than claim parity |
-| 07.06 | Native image clarity and motion | Fixed camera paths, camera cuts, rapid 180-degree turns, moving weapons, no TAA/jitter, no history ghosts; optional spatial SMAA |
-| 07.07 | Installation and release | Clean project, upgrade, feature disable, build/player, docs, licenses and sample scenes; no per-scene bake |
+| 06.01 | World fallback backend | Qualify a bounded software scene query for unresolved rays and broad-lobe alternatives |
+| 06.02 | BRDF and reflection ownership | Fresnel, perceptual roughness, flags and occlusion applied once for both paths |
+| 06.03 | Unresolved query routing | Valid SSR rays generate zero world queries; instrument and compact misses if beneficial |
+| 06.04 | Current-frame depth and radiance | Verify depth hierarchy, projection, render scale and feedback-free radiance source |
+| 06.05 | SSR tracing | Deterministic Hi-Z/DDA with thickness, depth, facing and edge validation |
+| 06.06 | Single reflection resolve | Select one route, preserve brightness and environment fallback at edges |
+| 06.07 | Spatial reconstruction | Preserve sharp mirror detail, roughness response and motion clarity |
+| 06.08 | Optional precise backend | Qualify optional hardware path independently without changing core requirements |
+| 06.09 | Hybrid acceptance | Visible and offscreen targets, occlusion, roughness ramp, screen edges, fast motion and no duplicates |
 
-Gate G07 (M1): one-bounce diffuse, world/specular + SSR, AO/visibility, native motion clarity, actual timings and compatibility claims supported by evidence. 120 FPS target depends on base scene budget; any shortfall is explicit and blocks performance qualification.
+## Phase 07 — presets and qualification
 
-## Phase 08 — expanded rendering (post-M1)
+| ID | Work | Acceptance |
+|---|---|---|
+| 07.01 | Spatial indirect visibility | Evaluate current-frame AO once at the owned stage |
+| 07.02 | Contact refinement | Preserve native shadow ownership and avoid double-darkening |
+| 07.03 | Quality presets | Scalable world sample, receiver and tracing budgets with usable fallback |
+| 07.04 | Performance | Standalone native 1080p GPU/CPU timing and memory with repeatable A/B runs |
+| 07.05 | API/vendor support | NVIDIA DX12 reference; independent AMD and Vulkan qualification |
+| 07.06 | Motion clarity | Camera cuts and fast motion remain clear without history or TAA |
+| 07.07 | Distribution | Clean install, upgrade, feature disable, builds, documentation and licensing |
 
-08.01 same-frame second bounce / radiance propagation; 08.02 volumetrics with spatial-only integration; 08.03 advanced soft shadows; 08.04 water and specialized surface integration; 08.05 optional external upscalers; 08.06 scalable large world streaming/sparse bricks; 08.07 broader platform and stress qualification. Each requires separate design notes, timing and image gates before implementation is accepted.
+## Phase 08 — post-M1
 
-## Validation protocol (applies to every gate)
+08.01 second bounce; 08.02 volumetric integration; 08.03 soft shadows; 08.04 specialized materials; 08.05 optional external upscalers; 08.06 large-scene streaming and bounded world data; 08.07 wider platforms and stress qualification. Each requires a separate design, reference captures and timing.
 
-- Baseline and feature-enabled capture in the identical standalone player, 1080p native, VSync off, TAA/upscaling/frame generation off, same quality settings, camera paths, geometry and lights. Fixed render scale and resolution.
-- Record engine/URP/package commit, GPU/driver/TGP, CPU/RAM, backend, resolution, preset, scene object/light counts, warmup, capture duration, median/p95/p99 CPU and GPU ms, 1% low FPS, per-pass GPU times, VRAM peak, shader compile and warnings. Start with 30s warmup and 60s timed path; repeat 3 times. Capture initialization and teleport separately.
-- Visual fixtures: linear roughness texture ramp and scalar ramp; URP metallic/specular + OpenPBR; one green cube behind mirror/camera plus visible orange cube; room with thin walls and doorway; outdoor sunlight and night; animated player/weapon, moving cube/occluder/light; spawn/despawn; camera cut and clipmap boundary. Record raw buffers plus final image, image sequence for movement.
-- Establish tolerances from analytical cases and agreed screenshots, not fabricated thresholds. No invalid pixels/NaNs, repeated geometry, stale object ghosts, frame-history smearing or silent exclusions. Log unsupported coverage and actual quantitative results.
-- Record each gate's evidence path in PROGRESS and session log. If no Unity runner exists, report uncompiled and request the exact focused validation; do not call it fixed. Stop a rejected implementation before building layers on it.
+## Gates
+
+Use isolated diagnostic outputs until native indirect ownership is qualified. World GI must produce independently verified off-camera transport. Hybrid qualification requires counters proving reliable hits avoid the fallback. Before claiming performance, compare the same standalone scene at native 1080p with a pinned camera path, quality settings, and frame reconstruction disabled. Record GPU pass timings, p95/p99, VRAM and backend/device evidence.

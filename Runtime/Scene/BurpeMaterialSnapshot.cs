@@ -63,9 +63,9 @@ namespace ByKush.BURPE
         // Authored base tint (before metallic splitting) and the shaded emission tint.
         // Unity uploads ordinary Color properties as linear in a Linear project, while
         // the installed shaders' HDR emission property goes to the shader unchanged.
-        internal bool TryGetOpaqueSurface(out Vector4 albedoOpacity,out Vector4 emission,out string failure)
+        internal bool TryGetDiffuseSurface(out Vector4 diffuse,out Vector4 emission,out string failure)
         {
-            albedoOpacity=emission=Vector4.zero;
+            diffuse=emission=Vector4.zero;
             failure="";
             if(Kind==Model.Unsupported||Transparent||AlphaClip)
             {
@@ -87,6 +87,12 @@ namespace ByKush.BURPE
                 unsupportedMap="detail maps";
             else if(urp&&Keyword("_PARALLAXMAP")&&HasTexture("_ParallaxMap"))
                 unsupportedMap="_ParallaxMap";
+            else if(urp&&Keyword("_METALLICSPECGLOSSMAP")&&
+                    HasTexture(Keyword("_SPECULAR_SETUP")?"_SpecGlossMap":"_MetallicGlossMap"))
+                unsupportedMap="metallic/specular map";
+            else if(!urp&&ScalarEnabled("_MetalActive")&&
+                    HasTexture(Keyword("_OPENPBR_PACKED")?"_PackedMap":"_MetallicGlossMap"))
+                unsupportedMap="metallic map";
             if(unsupportedMap!=null)
             {
                 failure=$"textured surface attribute {unsupportedMap} is outside the scalar diagnostic";
@@ -94,10 +100,17 @@ namespace ByKush.BURPE
             }
 
             var albedo=((Color)Colors[0]).linear;
-            albedoOpacity=new Vector4(albedo.r,albedo.g,albedo.b,1f);
+            float metal=Scalars[Array.IndexOf(ScalarNames,"_Metallic")];
+            float diffuseFraction=1f-Mathf.Clamp01(metal);
+            if(urp&&Keyword("_SPECULAR_SETUP"))
+            {
+                Color specular=((Color)Colors[1]).linear;
+                diffuseFraction=1f-Mathf.Clamp01(specular.maxColorComponent);
+            }
+            diffuse=new Vector4(albedo.r*diffuseFraction,albedo.g*diffuseFraction,albedo.b*diffuseFraction,1f);
             if(emits)
                 emission=new Vector4(Colors[2].x,Colors[2].y,Colors[2].z,0f);
-            if(!FiniteRgb(albedoOpacity)||!FiniteRgb(emission))
+            if(!FiniteRgb(diffuse)||!FiniteRgb(emission))
             {
                 failure="nonfinite or negative surface color";
                 return false;

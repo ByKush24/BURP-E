@@ -1,5 +1,7 @@
 # Spatial GPU diagnostic prototype — session 0003
 
+Historical record through Session 0006. The compute coverage and directional mip fixtures described here are preserved on `legacy/0.5.3-voxel-surfaces`.
+
 This is deliberately separate from camera rendering. No renderer feature, camera output writes, temporal processing, scene bake, automatic scene registry or actual indirect lighting. The algorithms are source-implemented but not compiled or executed on a GPU in this session.
 
 ## Coverage contracts

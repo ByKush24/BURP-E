@@ -1,5 +1,7 @@
 # Live indexed GPU occupancy and surfaces
 
+Historical record through Session 0006. The active implementation was replaced in Session 0007; the source described below is preserved at `1f0b2c2` on `legacy/0.5.3-voxel-surfaces`.
+
 ## Contract and boundaries
 
 BurpeOccupancyDiagnostic is an explicit, caller-owned, synchronous prototype connecting the runtime scene registry to GPU voxel occupancy. It is not installed as a URP renderer feature, is not called from gameplay and does not publish lighting. It supports opaque rigid MeshRenderer candidates with raw Float32x3 position streams and UInt16/UInt32 triangle indices. No baking, camera history, CPU triangle expansion in the occupancy path or modification of camera color. The independent editor oracle may expand fixture triangles on CPU for comparison only.

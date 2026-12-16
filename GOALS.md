@@ -1,6 +1,6 @@
 # Product contract
 
-Status: adopted as the reset baseline, 2026-12-10. A change to a hard requirement requires explicit owner approval and a logged design decision.
+Status: corrected by the owner in Session 0007. The current direction uses world-space diffuse GI and SSR-first hybrid reflections.
 
 ## Mission
 
@@ -10,7 +10,7 @@ Deliver convincing, dynamic indirect lighting and reflections in a fast-moving d
 
 - R01 — Real-time world representation built automatically from ordinary Unity scenes at runtime. No required editor scene bake, manually placed proxy geometry, probe volume authoring, or per-object custom script.
 - R02 — Current-frame lighting independent of camera history: no TAA, frame-color history, reprojection, temporal denoising, frame-dependent sampling noise, jitter requirement, checkerboard history, or multi-frame Monte Carlo convergence.
-- R03 — Persistent scene resources are allowed (geometry, material tables, GPU volumes). Dirty changes must invalidate affected data, not leave ghosts or require a convergence period. World-space caching is not permission for stale visible lighting. Camera cuts and teleports must have a correct fallback or synchronous rebuild; never reuse invalid data.
+- R03 — Persistent geometry, material tables and world-space surface/radiance captures may be cached while valid. Scene changes must invalidate affected data. Camera cuts and teleports require a valid result or safe fallback in the same frame.
 - R04 — Deferred+ primary; Deferred compatibility is a separate verified mode. Forward-only/transparent receivers are an explicit integration work package, not silently treated as valid deferred pixels.
 - R05 — Standard URP Lit metallic and specular workflows and OpenPBR supported. Honor authored roughness, metallic, normal, base color, emission, AO, UV transforms, alpha clipping, shadow/lighting flags. Never infer unsupported data from an incompatible GBuffer. No material changes required to hide renderer bugs.
 - R06 — NVIDIA and AMD compute-capable desktop baseline; hardware RT optional, never required for GI or ordinary rough reflections. DX12 reference; Vulkan portable compute path qualified independently. No vendor-exclusive core.
@@ -23,7 +23,7 @@ Deliver convincing, dynamic indirect lighting and reflections in a fast-moving d
 
 ## First playable milestone (M1)
 
-Dynamic one-bounce diffuse GI (including emissive and color bleed), directional visibility, broad world-space specular, sharp visible reflections via deterministic SSR, a coherent world fallback, spatial reconstruction, quality presets, and native URP/OpenPBR integration. Stable in a running FPS scene with no TAA.
+Dynamic one-bounce world-space diffuse GI, including emissive contribution and color bleed, independent of reflections. Trace deterministic SSR first, accept reliable hits directly and send only unresolved rays to world-space fallback. Resolve one coherent contribution with consistent roughness, Fresnel and native environment fallback. Qualify spatial reconstruction, presets and native URP/OpenPBR integration in a running game without TAA.
 
 Accurate arbitrary off-screen mirrors on non-RT hardware are not a baseline guarantee; use a clearly documented stable fallback or qualified software tracing. No duplicate silhouettes or screen-edge disappearance to black. Optional selective hardware triangle tracing is a quality enhancement, not a substitute for world GI.
 
@@ -38,4 +38,4 @@ Accurate arbitrary off-screen mirrors on non-RT hardware are not a baseline guar
 
 ## Later scope
 
-Additional indirect bounces, refined shadows, AO, volumetrics, water and specialized rendering integration. Build these on reusable infrastructure where appropriate; do not build all simultaneously or treat these as requirements for the first voxel debug milestone.
+Additional bounces, refined shadows, AO, volumetrics, water and specialized rendering integration follow the first isolated one-bounce prototype.
