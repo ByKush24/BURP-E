@@ -1,18 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 namespace ByKush.BURPE
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public readonly struct BurpeVoxelSurface
+    {
+        internal const int Stride=32;
+        public readonly Vector4 AlbedoOpacity;
+        public readonly Vector3 Emission;
+        private readonly uint normal;
+        public bool Occupied=>AlbedoOpacity.w>0f;
+        public Vector3 Normal
+        {
+            get
+            {
+                if(!Occupied||normal==uint.MaxValue)return Vector3.zero;
+                float x=(normal&65535u)/32767f-1f,y=(normal>>16)/32767f-1f;
+                var decoded=new Vector3(x,y,1f-Mathf.Abs(x)-Mathf.Abs(y));
+                if(decoded.z<0f)
+                {
+                    decoded.x=(1f-Mathf.Abs(y))*(x<0f?-1f:1f);
+                    decoded.y=(1f-Mathf.Abs(x))*(y<0f?-1f:1f);
+                }
+                return decoded.normalized;
+            }
+        }
+    }
+
     // Isolated synchronous GPU experiment. No render-loop hook, no published lighting.
     // All native mesh wrappers survive the GPU completion/readback boundary.
     public sealed class BurpeOccupancyDiagnostic:IDisposable
     {
         private readonly ComputeShader shader;
-        private readonly int clearKernel,voxelKernel,n,brick,dim;
+        private readonly int clearKernel,voxelKernel,resolveKernel,n,brick,dim;
         private readonly float cellSize;
         private readonly Scene? scope;
         private readonly BurpeSceneRegistry registry=new BurpeSceneRegistry();
@@ -20,9 +46,10 @@ namespace ByKush.BURPE
         private readonly List<BurpeCellRegion> regions=new List<BurpeCellRegion>(),slabs=new List<BurpeCellRegion>(6);
         private readonly List<Vector4> rows=new List<Vector4>();
         private readonly List<Work> work=new List<Work>();
+        private readonly List<BurpeSceneRegistry.Geometry> contributors=new List<BurpeSceneRegistry.Geometry>();
         private readonly Dictionary<Mesh,BurpeMeshGpuView> views=new Dictionary<Mesh,BurpeMeshGpuView>();
-        private readonly uint[] mask,error=new uint[1];
-        private GraphicsBuffer occupancy,dirtyBuffer,instanceBuffer,errorBuffer;
+        private readonly uint[] mask,error=new uint[2];
+        private GraphicsBuffer winners,surfaces,dirtyBuffer,instanceBuffer,errorBuffer;
         private bool disposed,valid;
         private Vector3Int origin;
         public bool Valid=>valid&&!disposed;
@@ -31,13 +58,21 @@ namespace ByKush.BURPE
         public int LastDispatches{get;private set;}
         public long LastTriangles{get;private set;}
         public int LastUniqueMeshViews{get;private set;}
+        public long AllocatedBufferBytes=>Bytes(winners)+Bytes(surfaces)+Bytes(dirtyBuffer)+Bytes(instanceBuffer)+Bytes(errorBuffer);
         public string Failure{get;private set;}="";
         private readonly struct Work
         {
             public readonly BurpeMeshLayout Layout;
             public readonly SubMeshDescriptor Sub;
-            public readonly int Instance;
-            public Work(BurpeMeshLayout layout,SubMeshDescriptor sub,int instance){Layout=layout;Sub=sub;Instance=instance;}
+            public readonly int Instance,FirstKey;
+            public readonly float Winding;
+            public readonly Vector4 AlbedoOpacity,Emission;
+            public Work(BurpeMeshLayout layout,SubMeshDescriptor sub,int instance,int firstKey,float winding,
+                Vector4 albedoOpacity,Vector4 emission)
+            {
+                Layout=layout;Sub=sub;Instance=instance;FirstKey=firstKey;Winding=winding;
+                AlbedoOpacity=albedoOpacity;Emission=emission;
+            }
         }
         public BurpeOccupancyDiagnostic(ComputeShader shader,int resolution,int brickSize,float cellSize,Scene? scope=null)
         {
@@ -48,12 +83,17 @@ namespace ByKush.BURPE
             this.shader=shader;n=resolution;brick=brickSize;dim=n/brick;this.cellSize=cellSize;this.scope=scope;
             dirty=new BurpeDirtyRegions(n,brick);mask=new uint[dim*dim*dim];
             clearKernel=shader.FindKernel("ClearDirty");voxelKernel=shader.FindKernel("VoxelizeIndexed");
+            resolveKernel=shader.FindKernel("ResolveIndexed");
+            if(!shader.IsSupported(clearKernel)||!shader.IsSupported(voxelKernel)||!shader.IsSupported(resolveKernel))
+                throw new InvalidOperationException("GPU voxel surface kernels are unavailable on this device.");
             try
             {
-                occupancy=NewBuffer(n*n*n,4);dirtyBuffer=NewBuffer(mask.Length,4);errorBuffer=NewBuffer(1,4);
+                winners=NewBuffer(n*n*n,4);surfaces=NewBuffer(n*n*n,BurpeVoxelSurface.Stride);
+                dirtyBuffer=NewBuffer(mask.Length,4);errorBuffer=NewBuffer(error.Length,4);
             }
             catch{Dispose();throw;}
         }
+        private static long Bytes(GraphicsBuffer buffer)=>buffer==null?0L:(long)buffer.count*buffer.stride;
         private static GraphicsBuffer NewBuffer(int count,int stride)
         {
             BurpeCapabilities.CheckStructuredBuffer(count,stride);
@@ -93,7 +133,7 @@ namespace ByKush.BURPE
                     var q=(region.Min-next)/brick;
                     mask[q.x+dim*(q.y+dim*q.z)]=1;
                 }
-                rows.Clear();work.Clear();
+                rows.Clear();work.Clear();contributors.Clear();
                 foreach(var g in registry.Geometries.Values)
                 {
                     // Unsupported geometry must never silently become empty space.
@@ -105,10 +145,19 @@ namespace ByKush.BURPE
                     if(g.ShadowMode==ShadowCastingMode.ShadowsOnly)
                         throw new InvalidOperationException("Shadow-only geometry policy unqualified: "+g.Source.name);
                     if(!TouchesDirty(bounds,next))continue;
+                    contributors.Add(g);
+                }
+                // Entity identity is stable across owners for the lifetime of a renderer.
+                contributors.Sort((a,b)=>a.Source.GetEntityId().CompareTo(b.Source.GetEntityId()));
+                foreach(var g in contributors)
+                {
                     int instance=rows.Count/3;
                     // Local voxel coordinates reduce precision loss in SAT; translation
                     // is calculated in double precision before conversion to float.
                     var matrix=g.LocalToWorld;
+                    float determinant=matrix.determinant;
+                    if(!Finite(determinant)||determinant==0f)
+                        throw new InvalidOperationException("Singular or nonfinite instance transform: "+g.Source.name);
                     for(int axis=0;axis<3;axis++)
                     {
                         Vector4 row=matrix.GetRow(axis);
@@ -118,17 +167,23 @@ namespace ByKush.BURPE
                             throw new InvalidOperationException("Nonfinite instance transform.");
                         rows.Add(row);
                     }
-                    foreach(var sub in g.Layout.Submeshes)
+                    for(int i=0;i<g.Layout.Submeshes.Length;i++)
                     {
+                        var sub=g.Layout.Submeshes[i];
                         long indexEnd=(long)sub.indexStart+sub.indexCount;
                         int stride=g.Layout.IndexFormat==IndexFormat.UInt16?2:4;
                         if(indexEnd*stride>uint.MaxValue||(long)g.Layout.VertexCount*g.Layout.PositionStride>uint.MaxValue)
                             throw new InvalidOperationException("Raw buffer address range exceeded.");
-                        work.Add(new Work(g.Layout,sub,instance));LastTriangles+=sub.indexCount/3;
+                        var material=g.Materials[i];
+                        if(!material.TryGetOpaqueSurface(out var albedo,out var emission,out var reason))
+                            throw new InvalidOperationException($"Unsupported voxel surface on {g.Source.name}, material {material.Material.name}: {reason}.");
+                        int firstKey=(int)LastTriangles;
+                        LastTriangles+=sub.indexCount/3;
+                        if(LastTriangles>250000||work.Count>=4096)
+                            throw new InvalidOperationException("Diagnostic workload cap exceeded; volume invalid.");
+                        work.Add(new Work(g.Layout,sub,instance,firstKey,determinant<0f?-1f:1f,albedo,emission));
                     }
                 }
-                // Conservative test workload cap, not a production performance budget.
-                if(LastTriangles>250000||work.Count>4096)throw new InvalidOperationException("Diagnostic workload cap exceeded; volume invalid.");
                 if(regions.Count==0){origin=next;valid=true;return true;}
                 foreach(var w in work)
                 {
@@ -137,38 +192,25 @@ namespace ByKush.BURPE
                     // Reject unaligned final UInt16 loads on backends without padding.
                     long bytes=(long)view.Indices.count*view.Indices.stride;
                     int stride=w.Layout.IndexFormat==IndexFormat.UInt16?2:4;
-                    long end=(long)(w.Sub.indexStart+w.Sub.indexCount)*stride;
+                    long end=((long)w.Sub.indexStart+w.Sub.indexCount)*stride;
                     if(((end+3)&~3L)>bytes)
                         throw new InvalidOperationException("Index buffer requires unqualified tail padding.");
                 }
                 LastUniqueMeshViews=views.Count;
                 EnsureRows(rows.Count);if(rows.Count>0)instanceBuffer.SetData(rows);
-                dirtyBuffer.SetData(mask);error[0]=0;errorBuffer.SetData(error);
+                dirtyBuffer.SetData(mask);Array.Clear(error,0,error.Length);errorBuffer.SetData(error);
                 shader.SetInt("_BurpeResolution",n);shader.SetInt("_BurpeBrickSize",brick);shader.SetInt("_BurpeBricksPerAxis",dim);
                 shader.SetInts("_BurpeOriginMod",Mod(next.x,n),Mod(next.y,n),Mod(next.z,n));
-                shader.SetBuffer(clearKernel,"_BurpeDirtyBricks",dirtyBuffer);shader.SetBuffer(clearKernel,"_BurpeOccupancy",occupancy);
+                BindVolume(clearKernel,true);
                 shader.Dispatch(clearKernel,(n+3)/4,(n+3)/4,(n+3)/4);LastDispatches++;
-                shader.SetBuffer(voxelKernel,"_BurpeDirtyBricks",dirtyBuffer);shader.SetBuffer(voxelKernel,"_BurpeOccupancy",occupancy);
-                shader.SetBuffer(voxelKernel,"_BurpeInstanceRows",instanceBuffer);shader.SetBuffer(voxelKernel,"_BurpeError",errorBuffer);
-                foreach(var w in work)
-                {
-                    var view=views[w.Layout.Mesh];var sub=w.Sub;
-                    shader.SetBuffer(voxelKernel,"_BurpeVertexBytes",view.Vertices);shader.SetBuffer(voxelKernel,"_BurpeIndexBytes",view.Indices);
-                    shader.SetInt("_BurpeInstance",w.Instance);shader.SetInt("_BurpeIndexStart",sub.indexStart);
-                    shader.SetInt("_BurpeIndexStride",w.Layout.IndexFormat==IndexFormat.UInt16?2:4);
-                    shader.SetInt("_BurpeBaseVertex",sub.baseVertex);shader.SetInt("_BurpeVertexCount",w.Layout.VertexCount);
-                    shader.SetInt("_BurpePositionStride",w.Layout.PositionStride);shader.SetInt("_BurpePositionOffset",w.Layout.PositionOffset);
-                    int triangles=sub.indexCount/3;shader.SetInt("_BurpeTriangleCount",triangles);
-                    for(int start=0;start<triangles;start+=65535)
-                    {
-                        shader.SetInt("_BurpeTriangleOffset",start);
-                        shader.Dispatch(voxelKernel,Math.Min(65535,triangles-start),1,1);LastDispatches++;
-                    }
-                }
+                DispatchMeshes(voxelKernel,false);
+                DispatchMeshes(resolveKernel,true);
                 // Blocking diagnostic completion, NOT a future per-frame solution.
                 // Occupancy readback is separate and opt-in; this status synchronizes writes.
                 errorBuffer.GetData(error);
                 if(error[0]!=0)throw new InvalidOperationException($"Indexed mesh GPU access failed: {error[0]}.");
+                if(error[1]!=(uint)LastDispatches)
+                    throw new InvalidOperationException($"GPU dispatched {error[1]} of {LastDispatches} voxel passes.");
                 origin=next;valid=true;return true;
             }
             catch(Exception ex){Failure=ex.Message;valid=false;return false;}
@@ -178,6 +220,44 @@ namespace ByKush.BURPE
                 if(!valid&&LastDispatches>0&&errorBuffer!=null)
                 {try{errorBuffer.GetData(error);}catch(Exception){/* device failure: no publication */}}
                 foreach(var view in views.Values)view.Dispose();views.Clear();
+            }
+        }
+
+        private void BindVolume(int kernel,bool writesSurface)
+        {
+            shader.SetBuffer(kernel,"_BurpeDirtyBricks",dirtyBuffer);
+            shader.SetBuffer(kernel,"_BurpeWinner",winners);
+            shader.SetBuffer(kernel,"_BurpeError",errorBuffer);
+            if(writesSurface)shader.SetBuffer(kernel,"_BurpeSurface",surfaces);
+        }
+
+        private void DispatchMeshes(int kernel,bool resolve)
+        {
+            if(work.Count==0)return;
+            BindVolume(kernel,resolve);
+            shader.SetBuffer(kernel,"_BurpeInstanceRows",instanceBuffer);
+            foreach(var w in work)
+            {
+                var view=views[w.Layout.Mesh];var sub=w.Sub;
+                shader.SetBuffer(kernel,"_BurpeVertexBytes",view.Vertices);
+                shader.SetBuffer(kernel,"_BurpeIndexBytes",view.Indices);
+                shader.SetInt("_BurpeInstance",w.Instance);shader.SetInt("_BurpeIndexStart",sub.indexStart);
+                shader.SetInt("_BurpeIndexStride",w.Layout.IndexFormat==IndexFormat.UInt16?2:4);
+                shader.SetInt("_BurpeBaseVertex",sub.baseVertex);shader.SetInt("_BurpeVertexCount",w.Layout.VertexCount);
+                shader.SetInt("_BurpePositionStride",w.Layout.PositionStride);shader.SetInt("_BurpePositionOffset",w.Layout.PositionOffset);
+                shader.SetInt("_BurpeFirstKey",w.FirstKey);
+                if(resolve)
+                {
+                    shader.SetFloat("_BurpeWinding",w.Winding);
+                    shader.SetVector("_BurpeAlbedoOpacity",w.AlbedoOpacity);
+                    shader.SetVector("_BurpeEmission",w.Emission);
+                }
+                int triangles=sub.indexCount/3;shader.SetInt("_BurpeTriangleCount",triangles);
+                for(int start=0;start<triangles;start+=65535)
+                {
+                    shader.SetInt("_BurpeTriangleOffset",start);
+                    shader.Dispatch(kernel,Math.Min(65535,triangles-start),1,1);LastDispatches++;
+                }
             }
         }
         private bool TryCellBounds(Bounds b,BurpeCellRegion volume,out BurpeCellRegion result)
@@ -204,15 +284,47 @@ namespace ByKush.BURPE
         }
         public uint[] ReadOccupancy()
         {
-            if(!Valid)throw new InvalidOperationException("No valid occupancy snapshot.");
-            var data=new uint[n*n*n];occupancy.GetData(data);return data;
+            RequireValid();
+            var data=new uint[n*n*n];winners.GetData(data);
+            for(int i=0;i<data.Length;i++)data[i]=data[i]==uint.MaxValue?0u:1u;
+            return data;
+        }
+        // Full readback uses the same physical ring order as ReadOccupancy.
+        public BurpeVoxelSurface[] ReadSurface()
+        {
+            RequireValid();
+            var data=new BurpeVoxelSurface[n*n*n];surfaces.GetData(data);return data;
+        }
+        public BurpeVoxelSurface[] ReadSlice(int localZ)
+        {
+            RequireValid();
+            if(localZ<0||localZ>=n)throw new ArgumentOutOfRangeException(nameof(localZ));
+            var ring=new BurpeVoxelSurface[n*n];
+            surfaces.GetData(ring,0,Mod(origin.z+localZ,n)*n*n,ring.Length);
+            var local=new BurpeVoxelSurface[ring.Length];
+            int xStart=Mod(origin.x,n),yStart=Mod(origin.y,n);
+            for(int y=0;y<n;y++)for(int x=0;x<n;x++)
+                local[x+n*y]=ring[(xStart+x)%n+n*((yStart+y)%n)];
+            return local;
+        }
+        public bool WasLastUpdateDirty(Vector3Int local)
+        {
+            RequireValid();
+            if(local.x<0||local.y<0||local.z<0||local.x>=n||local.y>=n||local.z>=n)
+                throw new ArgumentOutOfRangeException(nameof(local));
+            var p=local/brick;
+            return mask[p.x+dim*(p.y+dim*p.z)]!=0;
+        }
+        private void RequireValid()
+        {
+            if(!Valid)throw new InvalidOperationException("No valid voxel snapshot.");
         }
         public void Dispose()
         {
             if(disposed)return;disposed=true;valid=false;
             foreach(var view in views.Values)view.Dispose();views.Clear();
-            occupancy?.Dispose();dirtyBuffer?.Dispose();instanceBuffer?.Dispose();errorBuffer?.Dispose();
-            occupancy=dirtyBuffer=instanceBuffer=errorBuffer=null;
+            winners?.Dispose();surfaces?.Dispose();dirtyBuffer?.Dispose();instanceBuffer?.Dispose();errorBuffer?.Dispose();
+            winners=surfaces=dirtyBuffer=instanceBuffer=errorBuffer=null;
         }
     }
 }

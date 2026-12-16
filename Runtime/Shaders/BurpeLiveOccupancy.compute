@@ -1,27 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
-// Indexed mesh -> spatial occupancy. Isolated diagnostic, not camera rendering.
+// Indexed mesh -> spatial surface. Isolated diagnostic, not camera rendering.
 #pragma kernel ClearDirty
 #pragma kernel VoxelizeIndexed
+#pragma kernel ResolveIndexed
 ByteAddressBuffer _BurpeVertexBytes, _BurpeIndexBytes;
 StructuredBuffer<float4> _BurpeInstanceRows;
 StructuredBuffer<uint> _BurpeDirtyBricks;
-RWStructuredBuffer<uint> _BurpeOccupancy;
+RWStructuredBuffer<uint> _BurpeWinner;
+struct BurpeSurface
+{
+    float4 albedoOpacity;
+    uint4 emissionNormal; // float3 emission bits and an octahedral SNORM16x2 normal.
+};
+RWStructuredBuffer<BurpeSurface> _BurpeSurface;
 RWStructuredBuffer<uint> _BurpeError;
 int _BurpeResolution,_BurpeBrickSize,_BurpeBricksPerAxis;
 int3 _BurpeOriginMod;
 int _BurpeInstance,_BurpeIndexStart,_BurpeIndexStride,_BurpeBaseVertex;
 int _BurpeVertexCount,_BurpePositionStride,_BurpePositionOffset;
 int _BurpeTriangleCount,_BurpeTriangleOffset;
+int _BurpeFirstKey;
+float _BurpeWinding;
+float4 _BurpeAlbedoOpacity,_BurpeEmission;
 static const float BURPE_COVERAGE_EPSILON=0.00001;
 
 uint BurpeAddress(int3 local)
 {
-    int3 p=(local+_BurpeOriginMod)%_BurpeResolution;
-    return (uint)(p.x+_BurpeResolution*(p.y+_BurpeResolution*p.z));
+    uint n=(uint)_BurpeResolution;
+    uint3 p=(uint3)(local+_BurpeOriginMod)%n;
+    return p.x+n*(p.y+n*p.z);
 }
 bool BurpeDirty(int3 local)
 {
-    int3 p=local/_BurpeBrickSize;
+    uint3 p=(uint3)local/(uint)_BurpeBrickSize;
     return _BurpeDirtyBricks[p.x+_BurpeBricksPerAxis*(p.y+_BurpeBricksPerAxis*p.z)]!=0;
 }
 bool BurpeSeparated(float3 axis, float3 a, float3 b, float3 c)
@@ -81,20 +92,46 @@ bool BurpePosition(uint index,out float3 result)
 [numthreads(4,4,4)]
 void ClearDirty(uint3 id:SV_DispatchThreadID)
 {
+    if(all(id==0)) InterlockedAdd(_BurpeError[1],1u);
     if(any(id>=(uint)_BurpeResolution))return;
-    if(BurpeDirty((int3)id))_BurpeOccupancy[BurpeAddress((int3)id)]=0;
+    if(!BurpeDirty((int3)id))return;
+    uint address=BurpeAddress((int3)id);
+    _BurpeWinner[address]=0xffffffffu;
+    _BurpeSurface[address]=(BurpeSurface)0;
 }
-void BurpeVisit(float3 a,float3 b,float3 c,int3 p)
+
+uint BurpePackNormal(float3 normal)
 {
-    if(BurpeDirty(p)&&BurpeTriangleCell(a,b,c,p))
+    float magnitude=dot(abs(normal),float3(1,1,1));
+    if(!(magnitude>0.0)||!isfinite(magnitude))return 0xffffffffu;
+    normal/=magnitude;
+    float2 oct=normal.xy;
+    if(normal.z<0)
+        oct=(1.0-abs(oct.yx))*float2(oct.x<0?-1.0:1.0,oct.y<0?-1.0:1.0);
+    uint2 packed=(uint2)round(saturate(oct*0.5+0.5)*65534.0);
+    return packed.x|(packed.y<<16);
+}
+
+void BurpeVisit(float3 a,float3 b,float3 c,int3 p,uint key,uint packedNormal,bool resolve)
+{
+    if(!BurpeDirty(p))return;
+    uint address=BurpeAddress(p);
+    if(resolve)
     {
-        uint ignored;
-        InterlockedOr(_BurpeOccupancy[BurpeAddress(p)],1u,ignored);
+        // The select pass already ran the exact coverage test for this triangle.
+        if(_BurpeWinner[address]!=key)return;
+        BurpeSurface value;
+        value.albedoOpacity=_BurpeAlbedoOpacity;
+        value.emissionNormal=uint4(asuint(_BurpeEmission.rgb),packedNormal);
+        _BurpeSurface[address]=value;
     }
+    else if(BurpeTriangleCell(a,b,c,p))
+        InterlockedMin(_BurpeWinner[address],key);
 }
-[numthreads(64,1,1)]
-void VoxelizeIndexed(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+
+void BurpeRasterize(uint3 group,uint lane,bool resolve)
 {
+    if(group.x==0&&lane==0)InterlockedAdd(_BurpeError[1],1u);
     uint tri=group.x+(uint)_BurpeTriangleOffset;
     if(tri>=(uint)_BurpeTriangleCount)return;
     uint index=(uint)_BurpeIndexStart+3u*tri;
@@ -108,30 +145,47 @@ void VoxelizeIndexed(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     int3 extent=last-first+1;
     if(any(extent<=0))return;
     float3 normal=cross(b-a,c-a),absN=abs(normal);
+    if(!all(isfinite(normal))){if(lane==0)BurpeFlag(2u);return;}
+    uint key=(uint)_BurpeFirstKey+tri;
+    uint packedNormal=resolve?BurpePackNormal(normal*_BurpeWinding):0u;
     uint axis=absN.x>=absN.y&&absN.x>=absN.z?0u:(absN.y>=absN.z?1u:2u);
     if(absN[axis]<1e-8)
     {
         uint cells=(uint)(extent.x*extent.y*extent.z);
-        for(uint k=lane;k<cells;k+=64)
+        [loop] for(uint k=lane;k<cells;k+=64)
         {
             int3 p=first+int3(k%(uint)extent.x,(k/(uint)extent.x)%(uint)extent.y,k/(uint)(extent.x*extent.y));
-            BurpeVisit(a,b,c,p);
+            BurpeVisit(a,b,c,p,key,packedNormal,resolve);
         }
         return;
     }
     uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+    const uint3 axes=uint3(0,1,2);
+    int3 axisStep=(int3)(axes==axis),uStep=(int3)(axes==u),vStep=(int3)(axes==v);
     float su=-normal[u]/normal[axis],sv=-normal[v]/normal[axis];
     float radius=(0.5+BURPE_COVERAGE_EPSILON)*(abs(su)+abs(sv))+4*BURPE_COVERAGE_EPSILON;
     uint columns=(uint)(extent[u]*extent[v]);
-    for(uint k=lane;k<columns;k+=64)
+    [loop] for(uint k=lane;k<columns;k+=64)
     {
-        int3 p=first;
-        p[u]+=(int)(k%(uint)extent[u]);p[v]+=(int)(k/(uint)extent[u]);
+        int3 p=first+uStep*(int)(k%(uint)extent[u])+vStep*(int)(k/(uint)extent[u]);
         float depth=a[axis]+su*((float)p[u]+0.5-a[u])+sv*((float)p[v]+0.5-a[v]);
         float low=max(depth-radius,(float)first[axis]),high=min(depth+radius,(float)last[axis]+1);
         if(low>high)continue;
         int begin=max(first[axis],(int)floor(low-BURPE_COVERAGE_EPSILON));
         int finish=min(last[axis],(int)floor(high+BURPE_COVERAGE_EPSILON));
-        for(int z=begin;z<=finish;z++){p[axis]=z;BurpeVisit(a,b,c,p);}
+        [loop] for(int z=begin;z<=finish;z++)
+            BurpeVisit(a,b,c,p+axisStep*(z-first[axis]),key,packedNormal,resolve);
     }
+}
+
+[numthreads(64,1,1)]
+void VoxelizeIndexed(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    BurpeRasterize(group,lane,false);
+}
+
+[numthreads(64,1,1)]
+void ResolveIndexed(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    BurpeRasterize(group,lane,true);
 }

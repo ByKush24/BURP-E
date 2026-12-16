@@ -15,11 +15,18 @@ int3 _BurpeRegionMin;
 int3 _BurpeRegionSize;
 static const float BURPE_COVERAGE_EPSILON = 0.00001;
 
+uint BurpeWrap(int value,uint resolution)
+{
+    // Unsigned magnitude also handles the most negative signed coordinate.
+    uint magnitude=value<0?0u-(uint)value:(uint)value;
+    uint remainder=magnitude%resolution;
+    return value<0&&remainder!=0?resolution-remainder:remainder;
+}
+
 uint BurpeRingAddress(int3 p)
 {
-    int n = _BurpeResolution;
-    int3 q = ((p % n) + n) % n;
-    return (uint)(q.x + n * (q.y + n * q.z));
+    uint n=(uint)_BurpeResolution;
+    return BurpeWrap(p.x,n)+n*(BurpeWrap(p.y,n)+n*BurpeWrap(p.z,n));
 }
 
 bool BurpeSeparated(float3 axis, float3 a, float3 b, float3 c)
@@ -73,7 +80,7 @@ void BurpeRasterAabb(uint tri,uint lane)
     int3 extent=last-first+1;
     if(any(extent<=0))return;
     uint cells=(uint)(extent.x*extent.y*extent.z);
-    for(uint k=lane;k<cells;k+=64)
+    [loop] for(uint k=lane;k<cells;k+=64)
     {
         int3 p=first+int3(k%(uint)extent.x,(k/(uint)extent.x)%(uint)extent.y,k/(uint)(extent.x*extent.y));
         if(BurpeTriangleCell(a,b,c,p))
@@ -106,6 +113,8 @@ void RasterProjected(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint axis=absN.x>=absN.y&&absN.x>=absN.z?0u:(absN.y>=absN.z?1u:2u);
     if(absN[axis]<1e-8){BurpeRasterAabb(tri,lane);return;}
     uint u=(axis+1u)%3u,v=(axis+2u)%3u;
+    const uint3 axes=uint3(0,1,2);
+    int3 axisStep=(int3)(axes==axis),uStep=(int3)(axes==u),vStep=(int3)(axes==v);
     float3 lo=min(a,min(b,c)),hi=max(a,max(b,c));
     int3 end=_BurpeRegionMin+_BurpeRegionSize;
     if(any(hi<(float3)_BurpeRegionMin-BURPE_COVERAGE_EPSILON)||
@@ -117,24 +126,22 @@ void RasterProjected(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float slopeU=-normal[u]/normal[axis],slopeV=-normal[v]/normal[axis];
     float radius=(0.5+BURPE_COVERAGE_EPSILON)*(abs(slopeU)+abs(slopeV))+4*BURPE_COVERAGE_EPSILON;
     uint columns=(uint)(extent[u]*extent[v]);
-    for(uint k=lane;k<columns;k+=64)
+    [loop] for(uint k=lane;k<columns;k+=64)
     {
-        int3 p=first;
-        p[u]+=(int)(k%(uint)extent[u]);
-        p[v]+=(int)(k/(uint)extent[u]);
+        int3 p=first+uStep*(int)(k%(uint)extent[u])+vStep*(int)(k/(uint)extent[u]);
         float z=a[axis]+slopeU*((float)p[u]+0.5-a[u])+slopeV*((float)p[v]+0.5-a[v]);
         float low=max(z-radius,(float)first[axis]);
         float high=min(z+radius,(float)last[axis]+1);
         if(low>high)continue;
         int begin=max(first[axis],(int)floor(low-BURPE_COVERAGE_EPSILON));
         int finish=min(last[axis],(int)floor(high+BURPE_COVERAGE_EPSILON));
-        for(int depth=begin;depth<=finish;depth++)
+        [loop] for(int depth=begin;depth<=finish;depth++)
         {
-            p[axis]=depth;
-            if(BurpeTriangleCell(a,b,c,p))
+            int3 cell=p+axisStep*(depth-first[axis]);
+            if(BurpeTriangleCell(a,b,c,cell))
             {
                 uint ignored;
-                InterlockedOr(_BurpeOccupancy[BurpeRingAddress(p)],1u,ignored);
+                InterlockedOr(_BurpeOccupancy[BurpeRingAddress(cell)],1u,ignored);
             }
         }
     }

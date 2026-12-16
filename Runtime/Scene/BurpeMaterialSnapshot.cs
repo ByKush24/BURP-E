@@ -56,9 +56,60 @@ namespace ByKush.BURPE
             var enabled=m?m.enabledKeywords:Array.Empty<UnityEngine.Rendering.LocalKeyword>();
             Keywords=new string[enabled.Length];for(int i=0;i<enabled.Length;i++)Keywords[i]=enabled[i].name;
             Array.Sort(Keywords,StringComparer.Ordinal);
-            AlphaClip=m&&m.IsKeywordEnabled("_ALPHATEST_ON");
+            AlphaClip=m&&(m.IsKeywordEnabled("_ALPHATEST_ON")||ScalarEnabled("_AlphaClip"));
             Transparent=Queue>=3000||(m&&m.HasProperty("_Surface")&&m.GetFloat("_Surface")>.5f);
         }
+
+        // Authored base tint (before metallic splitting) and the shaded emission tint.
+        // Unity uploads ordinary Color properties as linear in a Linear project, while
+        // the installed shaders' HDR emission property goes to the shader unchanged.
+        internal bool TryGetOpaqueSurface(out Vector4 albedoOpacity,out Vector4 emission,out string failure)
+        {
+            albedoOpacity=emission=Vector4.zero;
+            failure="";
+            if(Kind==Model.Unsupported||Transparent||AlphaClip)
+            {
+                failure="only opaque, unclipped URP Lit and OpenPBR surfaces are supported";
+                return false;
+            }
+
+            bool urp=Kind==Model.UrpLit;
+            bool emits=!urp||Keyword("_EMISSION");
+            string unsupportedMap=null;
+            if((urp||ScalarEnabled("_BaseActive"))&&HasTexture("_BaseMap"))
+                unsupportedMap="_BaseMap";
+            else if(emits&&(urp||ScalarEnabled("_EmissionActive"))&&HasTexture("_EmissionMap"))
+                unsupportedMap="_EmissionMap";
+            else if((urp?Keyword("_NORMALMAP"):ScalarEnabled("_NormalActive"))&&HasTexture("_BumpMap"))
+                unsupportedMap="_BumpMap";
+            else if(urp&&(Keyword("_DETAIL_MULX2")||Keyword("_DETAIL_SCALED"))&&
+                    (HasTexture("_DetailAlbedoMap")||HasTexture("_DetailNormalMap")))
+                unsupportedMap="detail maps";
+            else if(urp&&Keyword("_PARALLAXMAP")&&HasTexture("_ParallaxMap"))
+                unsupportedMap="_ParallaxMap";
+            if(unsupportedMap!=null)
+            {
+                failure=$"textured surface attribute {unsupportedMap} is outside the scalar diagnostic";
+                return false;
+            }
+
+            var albedo=((Color)Colors[0]).linear;
+            albedoOpacity=new Vector4(albedo.r,albedo.g,albedo.b,1f);
+            if(emits)
+                emission=new Vector4(Colors[2].x,Colors[2].y,Colors[2].z,0f);
+            if(!FiniteRgb(albedoOpacity)||!FiniteRgb(emission))
+            {
+                failure="nonfinite or negative surface color";
+                return false;
+            }
+            return true;
+        }
+
+        private bool ScalarEnabled(string name)=>Scalars[Array.IndexOf(ScalarNames,name)]>.5f;
+        private bool HasTexture(string name)=>Textures[Array.IndexOf(TextureNames,name)].Texture!=null;
+        private bool Keyword(string name)=>Array.BinarySearch(Keywords,name,StringComparer.Ordinal)>=0;
+        private static bool FiniteRgb(Vector4 value)=>float.IsFinite(value.x)&&float.IsFinite(value.y)&&
+            float.IsFinite(value.z)&&value.x>=0f&&value.y>=0f&&value.z>=0f;
         public bool Same(BurpeMaterialSnapshot b)
         {
             if(b==null||Material!=b.Material||Shader!=b.Shader||Kind!=b.Kind||Queue!=b.Queue||

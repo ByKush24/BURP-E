@@ -1,8 +1,8 @@
 # BURP-E progress
 
-Last updated: 2026-12-10 • Session 0005 • Live indexed occupancy (0.5.3)
+Last updated: 2026-12-16 • Session 0006 • Live voxel surfaces (0.5.3 development checkout)
 
-**Current state: Phase 00. Live registry connected to indexed GPU occupancy diagnostic; no active renderer or visible lighting. No runtime benchmark or Unity compilation claimed.**
+**Current state: Phase 00 gate remains open. Indexed occupancy and scalar voxel surfaces compile and pass in the Unity Editor on DX12. Visible lighting is outside the current milestone.**
 
 ## At a glance
 
@@ -11,31 +11,39 @@ Last updated: 2026-12-10 • Session 0005 • Live indexed occupancy (0.5.3)
 | 00 Architecture | IN PROGRESS | 00.01, 00.02 (documentation/reset only) |
 | 01 Core | IN PROGRESS (isolated diagnostics) | 0 / 6 |
 | 02 World registry | IN PROGRESS (registry and capture prototypes) | 0 / 6 |
-| 03 Voxelization | IN PROGRESS (isolated diagnostics) | 0 / 8 |
-| 04 Radiance | IN PROGRESS (reduction reference) | 0 / 7 |
+| 03 Voxelization | IN PROGRESS (live occupancy, scalar surfaces and slice inspection) | 0 / 8 |
+| 04 Radiance | IN PROGRESS (scalar surface inputs and reduction diagnostic) | 0 / 7 |
 | 05 Diffuse GI | NOT STARTED | 0 / 6 |
 | 06 Hybrid specular | NOT STARTED | 0 / 9 |
 | 07 Qualification | NOT STARTED | 0 / 7 |
 | 08 Expansion | NOT STARTED | 0 / 7 |
 
-Fixed roadmap: **61 goals, 2 complete, 17 started/unaccepted, 42 not started**. Runtime goals accepted: 0. Task-count completion 3.28%, not an effort estimate.
+Fixed roadmap: **61 goals, 2 complete, 20 started/unaccepted, 39 not started**. Runtime goals accepted: 0. Task-count completion 3.28%, not an effort estimate.
 
 | Phase | Complete | Started/unaccepted | Not started | Total |
 |---|---:|---:|---:|---:|
 | 00 | 2 | 3 | 0 | 5 |
 | 01 | 0 | 3 | 3 | 6 |
 | 02 | 0 | 6 | 0 | 6 |
-| 03 | 0 | 4 | 4 | 8 |
-| 04 | 0 | 1 | 6 | 7 |
+| 03 | 0 | 6 | 2 | 8 |
+| 04 | 0 | 2 | 5 | 7 |
 | 05 | 0 | 0 | 6 | 6 |
 | 06 | 0 | 0 | 9 | 9 |
 | 07 | 0 | 0 | 7 | 7 |
 | 08 | 0 | 0 | 7 | 7 |
-| Total | 2 | 17 | 42 | 61 |
+| Total | 2 | 20 | 39 | 61 |
 
-Started IDs: 00.03–05, 01.01/01.03/01.04, 02.01–06, 03.01–03/03.05, 04.05. Two newly started this session (01.04, 03.05); none newly accepted. A prototype or unsupported-path inventory is not a completed goal.
+Started IDs: 00.03–05, 01.01/01.03/01.04, 02.01–06, 03.01–05/03.07, 04.01/04.05. Newly started in 0006: 03.04, 03.07 and 04.01. No new acceptances. Textured/clipped and directional coverage and the production gates remain open.
 
 ## Latest iteration
+
+- 0006: linked TestGrnds to local main, repaired the DX12 projected kernels and reused live dirty bricks for deterministic scalar surfaces. An atomic triangle key selects one writer per voxel. The slice window displays occupancy, linear albedo, geometric normals, HDR emission, opacity, dirty bricks and invalid captures.
+- Unity 6000.6.2f1, URP 17.6.0 and RTX 3060 Laptop GPU/DX12: registry, indexed mesh, spatial, live occupancy and live surface diagnostics passed. Live occupancy checked 45,056 cells and live surfaces checked 36,864 cells. Four offline reference suites also passed.
+- Five-frame Play Mode smoke passed runtime spawn, movement, deferred destruction and empty attribute recovery in a temporary scene.
+- The 16³ fixture used 147,976 bytes of owner-allocated GPU buffers. Synchronous Editor timing includes CPU work and the GPU status wait. The player build, Vulkan/AMD and GPU-only timing remain unqualified.
+- [Session 0006](logs/0006-2026-12-16-live-voxel-surfaces.md) and [surface and slice contract](Documentation~/LiveOccupancy.md).
+
+### Session 0005
 
 - 0005: integrated native indexed mesh GPU occupancy, compact instance rows, shared buffer views, dirty-brick update and fail-closed diagnostic resource owner. 01.04/03.05 newly started; 02.01–06/03.02–03 advanced; not compiled or accepted.
 - Offline live ring model: 1,600 snapshots, 819,200 cell comparisons passed against full rebuild; 1,071 zero-dirty snapshots. Synthetic model, not GPU evidence.
@@ -76,11 +84,11 @@ Detailed record: [Session 0001](logs/0001-2026-12-10-architecture-reset.md).
 
 ## Next work
 
-Continue 00.03 with exact installed source and native ownership contract. 00.04 baseline execution and 00.05 candidate qualification remain pending. Next isolated batch: deterministic voxel surface attributes, directional opacity/radiance field and material handling; production registry, GPU scheduling, synchronization and Unity validation still pending. No visible lighting integration or SSR before G00.
+Use the verified surface field to build an isolated directional opacity buffer and validate thin-wall and empty-cell reduction before injecting radiance. Continue 00.03 ownership qualification with the audited installed URP files. Production GPU scheduling, textured materials, GPU-only profiling and G00 remain open.
 
 ## Open decisions / blockers
 
-D01–D10 in ARCHITECTURE.md are unresolved unless a subsequent log records a decision with evidence. Exact engine package files and an actual Unity build/profiling runner are not available in this session. No performance figure is measured. AMD/Vulkan hardware availability and low-tier reference device TBD.
+D01–D10 remain open for the production design. The exact installed URP files and Unity Editor GPU are available. A player build, GPU-only timing, AMD/Vulkan qualification and lower-tier device qualification remain pending.
 
 ## Evidence register
 
@@ -92,14 +100,14 @@ D01–D10 in ARCHITECTURE.md are unresolved unless a subsequent log records a de
 | Projected coverage model | 1,687,552 cell comparisons passed in JS; no GPU timings |
 | Dirty-brick model | 37,142 assertions passed in JS over 500 scenarios |
 | Live ring model | 819,200 cell comparisons passed over 1,600 snapshots |
-| Live indexed GPU occupancy | Integrated diagnostic authored; GPU run pending |
-| GPU readback harnesses | Authored; not executed |
-| Live registry fixture | Authored; not executed |
-| Source compilation | Unity compile pending |
-| Unity package import | Not run |
+| Live indexed GPU occupancy | DX12 passed 45,056 cells over 11 snapshots |
+| Live indexed GPU surface | DX12 passed 36,864 cells over 9 snapshots and exact repeated owner/rebuild comparisons |
+| GPU readback harnesses | Registry, indexed mesh, spatial and live fixtures passed |
+| Source compilation | Unity Editor C# and three diagnostic compute assets compiled on DX12 |
+| Unity package import | TestGrnds resolves the local main checkout |
 | Native 1080p 120 FPS | Target, unmeasured |
 | Lower-tier 60 FPS | Target, unmeasured |
-| GPU memory and per-pass ms | Unmeasured |
+| GPU memory and per-pass ms | Fixture-owned buffer allocation measured; GPU-only per-pass timing pending |
 
 ## Session index
 
@@ -110,5 +118,6 @@ D01–D10 in ARCHITECTURE.md are unresolved unless a subsequent log records a de
 | 0003 | 2026-12-10 | [GPU spatial diagnostics](logs/0003-2026-12-10-gpu-spatial-diagnostics.md) |
 | 0004 | 2026-12-10 | [Live world registry](logs/0004-2026-12-10-live-world-registry.md) |
 | 0005 | 2026-12-10 | [Live indexed occupancy](logs/0005-2026-12-10-live-indexed-occupancy.md) |
+| 0006 | 2026-12-16 | [Live indexed voxel surfaces](logs/0006-2026-12-16-live-voxel-surfaces.md) |
 
 Update this file at the end of every engineering session, including rejected experiments and documentation-only work. Keep it concise; details belong in logs.
