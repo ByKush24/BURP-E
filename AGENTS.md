@@ -18,6 +18,15 @@ Applies to all coding agents and contributors.
 
 ## End of every session (mandatory)
 
+1. Review the working tree and diff for unintended changes.
+2. Run relevant compilation and validation.
+3. Update PROGRESS.md and the session log.
+4. Commit the relevant changes.
+5. Push the commit to its GitHub branch and push any new archival branches.
+6. Verify the GitHub refs contain the intended commits.
+
+A local commit alone does not complete a session. Never force-push or include credentials or unrelated changes. Report the commit SHA, branch, GitHub commit URL, push and remote verification status, actual validation and remaining limits. If a push fails, report the exact error.
+
 Create ONE new uniquely numbered Markdown log under logs/ named NNNN-YYYY-MM-DD-short-topic.md. Find the next unused number from the existing directory; don't overwrite prior sessions. If several work iterations happen within one session, record each in the same new log and update the progress tracker after each iteration/commit batch. On resuming a later session, create a new log. Read previous log first and summarize relevant handoff in the new one.
 
 Keep the roadmap denominator at 61 unless the owner explicitly approves a scope change. Report complete, started/unaccepted, and untouched counts by phase in PROGRESS.md and in every user-facing session summary; list new IDs and actual acceptance changes. Do not count tests/assertions, files or source commits as completed goals. Runtime completion requires the documented gate.

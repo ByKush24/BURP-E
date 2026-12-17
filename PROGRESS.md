@@ -1,6 +1,6 @@
 # BURP-E progress
 
-Last updated 2026-12-17, [Session 0008](logs/0008-2026-12-17-rsm-urp-gi.md). Deferred+ diffuse GI is available as an opt-in renderer feature in the validated TestGrnds configuration.
+Last updated 2026-12-17, [Session 0009](logs/0009-2026-12-17-github-sync.md). Deferred+ diffuse GI is available as an opt-in renderer feature in the validated TestGrnds configuration.
 
 ## Current evidence
 
@@ -41,3 +41,4 @@ Session 0008 started 01.02/01.05/01.06, 04.04/04.07, 05.03/05.04/05.06 and 07.03
 - [0006 — Live voxel surfaces](logs/0006-2026-12-16-live-voxel-surfaces.md)
 - [0007 — World-space indirect reset](logs/0007-2026-12-16-world-indirect-reset.md)
 - [0008 — Integrated RSM diffuse GI](logs/0008-2026-12-17-rsm-urp-gi.md)
+- [0009 — GitHub synchronization](logs/0009-2026-12-17-github-sync.md)
