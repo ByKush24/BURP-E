@@ -4,9 +4,15 @@
 
 A modular, real-time desktop rendering extension for Unity URP, built around spatial light transport, predictable GPU cost and clear images in fast motion.
 
-## Status
+## Enable diffuse GI
 
-**Development checkout — world-space diffuse prototype.** The corrected direction uses world-space diffuse GI and SSR-first reflections with world queries limited to unresolved rays. The reflective shadow map is available as an isolated, opt-in diagnostic. Open **Tools → BURP-E → Diagnostics → Run World Indirect Validation** to render the off-camera bounce fixture, or **Open World Indirect Preview** to inspect a supported active scene.
+1. Open the project once with Unity 6000.6.2f1 and stock URP 17.6.0. Close Unity and run `node Tools~/install-urp-gi-bridge.mjs "<Unity-project-directory>"` from the BURP-E checkout. The installer embeds that exact URP version with a two-file diffuse lighting bridge.
+2. Reopen Unity. Add **BURP-E Diffuse GI** to a Deferred+ renderer asset and assign `BurpeWorldIndirect.shader` from the BURP-E package.
+3. Set **Enable Gi**, **Quality**, **Intensity**, **Bounce Distance**, and **Geometry Layers** in the renderer feature Inspector. Disable the feature or set intensity to zero to restore native diffuse lighting.
+
+**Tools → BURP-E → Diagnostics → Create or Open GI Test Scene** creates a dedicated renderer and fixture for evaluation. **Run Integrated GI Validation** compares rendered HDR pixels. In Play Mode, **Profile GI Test Scene** measures GPU pass time and texture memory.
+
+The current RSM uses one directional light and scalar opaque Lit/OpenPBR geometry in the camera's scene and selected layers. Secondary visibility traces against a light-space depth map; occluders hidden behind another surface in that view can leak. Unsupported scenes fall back to URP.
 
 ## Project documents
 
@@ -19,7 +25,7 @@ A modular, real-time desktop rendering extension for Unity URP, built around spa
 - [logs/](logs/): append-only, detailed session records.
 - [URP integration evidence](Documentation~/URPIntegration.md) and [validation protocol](Documentation~/ValidationProtocol.md).
 - [Developer tools](Tools~/README.md) and [live scene registry](Documentation~/LiveSceneRegistry.md).
-- [Session 0007](logs/0007-2026-12-16-world-indirect-reset.md) records scope, observed validation and limits.
+- [Session 0008](logs/0008-2026-12-17-rsm-urp-gi.md) records integration, validation and profiling.
 
 ## Supported target
 

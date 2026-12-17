@@ -9,7 +9,7 @@ using UnityEngine.SceneManagement;
 namespace ByKush.BURPE
 {
     /// <summary>One directional reflective shadow map and an isolated indirect-only camera render.</summary>
-    public sealed class BurpeWorldIndirect : IDisposable
+    public sealed partial class BurpeWorldIndirect : IDisposable
     {
         private const int CapturePass=0, IndirectPass=1;
         private static readonly int ViewProjection=Shader.PropertyToID("_BurpeViewProjection");
@@ -104,15 +104,15 @@ namespace ByKush.BURPE
                 bool rebuild=!captured||capturedRevision!=registry.Revision;
                 if(rebuild)
                 {
-                    var bounds=PrepareDraws();
-                    if(draws.Count>0)RecordCapture(bounds,FindLight());
+                    var bounds=PrepareDraws(-1);
+                    if(draws.Count>0)RecordCapture(commands,GetLightFrame(bounds,FindLight()));
                 }
                 RecordOutputClear(output);
                 if(draws.Count>0)
                 {
                     var projection=GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix,true);
                     commands.SetGlobalMatrix(ViewProjection,projection*camera.worldToCameraMatrix);
-                    RecordGeometry(IndirectPass,camera.cullingMask);
+                    RecordGeometry(commands,IndirectPass,camera.cullingMask);
                 }
                 Graphics.ExecuteCommandBuffer(commands);
                 capturedRevision=registry.Revision;
@@ -136,12 +136,13 @@ namespace ByKush.BURPE
             }
         }
 
-        private Bounds PrepareDraws()
+        private Bounds PrepareDraws(int layers)
         {
             draws.Clear();
             Bounds bounds=default;
             foreach(var geometry in registry.Geometries.Values)
             {
+                if((layers&(1<<geometry.Layer))==0)continue;
                 if(geometry.State!=BurpeSceneRegistry.GeometryState.MeshCandidate||
                    geometry.ShadowMode==ShadowCastingMode.ShadowsOnly||
                    !geometry.Mesh.HasVertexAttribute(VertexAttribute.Normal))
@@ -166,14 +167,15 @@ namespace ByKush.BURPE
 
         private static bool IsFinite(Vector3 v)=>float.IsFinite(v.x)&&float.IsFinite(v.y)&&float.IsFinite(v.z);
 
-        private BurpeSceneRegistry.LightRecord FindLight()
+        private BurpeSceneRegistry.LightRecord FindLight(int layers=-1)
         {
             BurpeSceneRegistry.LightRecord result=null;
             foreach(var light in registry.Lights.Values)
             {
-                if(result!=null||light.Type!=LightType.Directional||light.Cookie||
-                    light.UseTemperature||light.CullingMask!=-1||light.BakeType!=LightmapBakeType.Realtime)
-                    throw new InvalidOperationException("The prototype requires one unmasked real-time directional light using its authored color.");
+                if(light.Type!=LightType.Directional||(light.CullingMask&layers)==0)continue;
+                if(result!=null||light.Cookie||light.UseTemperature||(light.CullingMask&layers)!=layers||
+                    light.BakeType!=LightmapBakeType.Realtime)
+                    throw new InvalidOperationException("BURP-E requires one real-time directional light covering the selected layers without a cookie or temperature override.");
                 result=light;
             }
             if(result==null)throw new InvalidOperationException("Add a real-time directional light to inspect indirect lighting.");
@@ -182,13 +184,14 @@ namespace ByKush.BURPE
                 throw new InvalidOperationException("The directional light has invalid color or intensity.");
             foreach(var geometry in registry.Geometries.Values)
             {
+                if((layers&(1<<geometry.Layer))==0)continue;
                 if((geometry.RenderingLayers&result.RenderingLayers)==0)
                     throw new InvalidOperationException($"The diagnostic does not capture excluded rendering layers: {geometry.Source.name}.");
             }
             return result;
         }
 
-        private void RecordCapture(Bounds worldBounds,BurpeSceneRegistry.LightRecord light)
+        private static LightFrame GetLightFrame(Bounds worldBounds,BurpeSceneRegistry.LightRecord light)
         {
             Vector3 direction=light.Rotation*Vector3.forward;
             Vector3 eye=worldBounds.center-direction*(worldBounds.extents.magnitude+1f);
@@ -203,24 +206,30 @@ namespace ByKush.BURPE
             lightBounds.Expand(.1f);
             var min=lightBounds.min;var max=lightBounds.max;
             var projection=Matrix4x4.Ortho(min.x,max.x,min.y,max.y,-max.z,-min.z);
-            commands.SetRenderTarget(mrt,depth);
-            commands.SetViewport(new Rect(0,0,mapSize,mapSize));
-            commands.ClearRenderTarget(true,true,Color.clear);
-            commands.SetGlobalMatrix(ViewProjection,GL.GetGPUProjectionMatrix(projection,true)*view);
-            commands.SetGlobalVector(LightDirection,-direction);
-            commands.SetGlobalVector(LightColor,(Vector4)(light.Color.linear*light.Intensity));
-            commands.SetGlobalFloat(TexelArea,(max.x-min.x)*(max.y-min.y)/(mapSize*mapSize));
-            RecordGeometry(CapturePass,-1);
+            return new LightFrame(GL.GetGPUProjectionMatrix(projection,true)*view,eye,-direction,
+                light.Color.linear*light.Intensity,new Vector2(max.x-min.x,max.y-min.y));
         }
 
-        private void RecordGeometry(int pass,int cullingMask)
+        private void RecordCapture(CommandBuffer cmd,LightFrame light)
+        {
+            cmd.SetRenderTarget(mrt,depth);
+            cmd.SetViewport(new Rect(0,0,mapSize,mapSize));
+            cmd.ClearRenderTarget(true,true,Color.clear);
+            cmd.SetGlobalMatrix(ViewProjection,light.VP);
+            cmd.SetGlobalVector(LightDirection,light.ToLight);
+            cmd.SetGlobalVector(LightColor,light.Color);
+            cmd.SetGlobalFloat(TexelArea,light.Size.x*light.Size.y/(mapSize*mapSize));
+            RecordGeometry(cmd,CapturePass,-1);
+        }
+
+        private void RecordGeometry(CommandBuffer cmd,int pass,int cullingMask)
         {
             foreach(var draw in draws)
             {
                 if((cullingMask&(1<<draw.Layer))==0)continue;
                 inputs.SetVector(Albedo,draw.Diffuse);
                 inputs.SetVector(Emission,draw.Emission);
-                commands.DrawMesh(draw.Mesh,draw.Transform,material,draw.Submesh,pass,inputs);
+                cmd.DrawMesh(draw.Mesh,draw.Transform,material,draw.Submesh,pass,inputs);
             }
         }
 
@@ -254,6 +263,7 @@ namespace ByKush.BURPE
             if(disposed)return;
             disposed=true;
             commands.Dispose();
+            DisposeGraphTargets();
             Destroy(positions);Destroy(normals);Destroy(flux);Destroy(depth);Destroy(material);
         }
     }

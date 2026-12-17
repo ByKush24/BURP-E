@@ -6,7 +6,7 @@ Session 0007 replaces the previous direction. The exact 0.5.3 implementation is 
 
 The current candidate is one-bounce reflective shadow mapping. Rasterize the loaded scene from a directional light, keeping the nearest surface's world position, normal and outgoing flux. A small fixed sample map acts as a set of virtual diffuse emitters. Gather from it at world-space receiver positions using surface orientations, distance and receiver diffuse reflectance. The light view includes geometry outside the inspection camera. Scene or light changes replace the capture. Camera movement changes only the receiver pass. No previous image is sampled.
 
-The prototype publishes only an isolated linear HDR indirect image. It handles scalar opaque Lit/OpenPBR, one real-time directional light and emission on surfaces captured in that light view. It uses the nearest geometry to establish light-to-source visibility. Source-to-receiver visibility, occluded emissive discovery, multiple lights and production-scale sampling remain gates. Keep this implementation bounded until a measured fixture demonstrates which improvement it needs.
+The renderer feature supports scalar opaque Lit/OpenPBR, one directional light and emissive surfaces captured in that light view. It marches receiver-to-source segments against a higher-resolution linear light-space depth map. The nearest layer bounds what it can occlude. Occluded emissive discovery, multiple lights and production-scale sampling remain open.
 
 ## SSR-first hybrid reflections
 
@@ -20,6 +20,6 @@ World diffuse GI continues independently when reflection work is disabled. Fallb
 
 ## URP ownership and scheduling
 
-Deferred+ is the primary target, with Deferred qualified separately. Validate DX12 first and Vulkan/AMD independently. Stock Lit and OpenPBR remain native. Installed URP GBuffer already contains emission and native indirect, and the native irradiance and reflection handles are internal. Camera-color addition would duplicate native lighting. A version-pinned material-time provider, or another explicit and owner-approved seam that preserves native direct and emission, must be validated before composition. See [URP integration evidence](Documentation~/URPIntegration.md).
+Deferred+ is the primary target. The URP 17.6 bridge consumes current-frame irradiance in the native GBuffer pass. It replaces the diffuse irradiance input to the native material BRDF on depth-matched receivers. Native direct lighting, emission, material occlusion and reflection probes retain their existing evaluation. Other pixels and unsupported configurations use native URP lighting.
 
-Prototype render targets and command buffers are caller-owned. No renderer feature is installed. For production, profile light-space updates and receiver gather separately, schedule explicit RenderGraph dependencies, qualify memory and failure behavior, and use spatial reconstruction only where needed. The reference target remains native 1080p, 120 FPS and a provisional 2.5 ms incremental budget.
+RenderGraph declares the RSM, secondary depth and receiver dependencies. The feature owns the imported textures. Quality presets scale sample count, trace steps and receiver resolution. The reference target remains native 1080p, 120 FPS and a provisional 2.5 ms incremental budget.

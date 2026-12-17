@@ -2,7 +2,9 @@
   "name": "ByKush.BURPE.Editor",
   "rootNamespace": "ByKush.BURPE.Editor",
   "references": [
-    "ByKush.BURPE.Runtime"
+    "ByKush.BURPE.Runtime",
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
   ],
   "includePlatforms": [
     "Editor"
