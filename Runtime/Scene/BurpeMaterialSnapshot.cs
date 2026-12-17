@@ -118,6 +118,56 @@ namespace ByKush.BURPE
             return true;
         }
 
+        internal void GetReflectionSurface(out Vector4 tint, out Vector4 emission,
+            out TextureSlot baseMap, out TextureSlot emissionMap)
+        {
+            bool lit = Kind == Model.UrpLit;
+            bool emits = !lit || Keyword("_EMISSION");
+            tint = ((Color)Colors[0]).linear * (1f - Mathf.Clamp01(Scalar("_Metallic")));
+            emission = emits ? Colors[2] : Vector4.zero;
+            baseMap = lit || ScalarEnabled("_BaseActive") ? Textures[0] : default;
+            emissionMap = emits && (lit || ScalarEnabled("_EmissionActive"))
+                ? Textures[Array.IndexOf(TextureNames,"_EmissionMap")] : default;
+        }
+
+        internal void BindCapture(MaterialPropertyBlock block, bool hasTangents)
+        {
+            bool lit = Kind == Model.UrpLit;
+            bool supported = Kind != Model.Unsupported;
+            bool packed = !lit && Keyword("_OPENPBR_PACKED");
+            bool specular = lit && Keyword("_SPECULAR_SETUP");
+            block.SetVector("_BurpeSurfaceTint", supported ? (Vector4)((Color)Colors[0]).linear : Vector4.zero);
+            block.SetVector("_BurpeSurfaceEmission", supported && (!lit || Keyword("_EMISSION")) ? Colors[2] : Vector4.zero);
+            block.SetVector("_BurpeSurfaceMetal", new Vector4(
+                specular ? ((Color)Colors[1]).linear.maxColorComponent : Scalar("_Metallic"),
+                lit ? 0 : Scalar(packed ? "_PackedMetal" : "_MetalnessChannel"),
+                packed ? Scalar("_PackedMetalInvert") : 0, specular ? 1 : 0));
+            block.SetVector("_BurpeSurfaceFlags", new Vector4(1, supported && AlphaClip ? Scalar("_Cutoff") : -1,
+                Scalar("_BumpScale",1f), 0));
+            BindMap(block, "_BurpeBaseMap", "_BaseMap", supported && (lit || ScalarEnabled("_BaseActive") || AlphaClip));
+            BindMap(block, "_BurpeMetalMap", packed ? "_PackedMap" : specular ? "_SpecGlossMap" : "_MetallicGlossMap",
+                supported && (lit ? Keyword("_METALLICSPECGLOSSMAP") : ScalarEnabled("_MetalActive")));
+            BindMap(block, "_BurpeNormalMap", "_BumpMap", hasTangents && supported &&
+                (lit ? Keyword("_NORMALMAP") : ScalarEnabled("_NormalActive")));
+            BindMap(block, "_BurpeEmitMap", "_EmissionMap",
+                supported && (lit ? Keyword("_EMISSION") : ScalarEnabled("_EmissionActive")));
+        }
+
+        private float Scalar(string name, float fallback=0)
+        {
+            float value = Scalars[Array.IndexOf(ScalarNames, name)];
+            return float.IsFinite(value) ? value : fallback;
+        }
+
+        private void BindMap(MaterialPropertyBlock block, string target, string source, bool enabled)
+        {
+            var slot = Textures[Array.IndexOf(TextureNames, source)];
+            enabled &= slot.Texture && slot.Texture.dimension == UnityEngine.Rendering.TextureDimension.Tex2D;
+            block.SetTexture(target, enabled ? slot.Texture : Texture2D.whiteTexture);
+            block.SetVector(target + "ST", new Vector4(slot.Scale.x, slot.Scale.y, slot.Offset.x, slot.Offset.y));
+            block.SetFloat(target + "Active", enabled ? 1 : 0);
+        }
+
         private bool ScalarEnabled(string name)=>Scalars[Array.IndexOf(ScalarNames,name)]>.5f;
         private bool HasTexture(string name)=>Textures[Array.IndexOf(TextureNames,name)].Texture!=null;
         private bool Keyword(string name)=>Array.BinarySearch(Keywords,name,StringComparer.Ordinal)>=0;

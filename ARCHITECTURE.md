@@ -6,20 +6,14 @@ Session 0007 replaces the previous direction. The exact 0.5.3 implementation is 
 
 The current candidate is one-bounce reflective shadow mapping. Rasterize the loaded scene from a directional light, keeping the nearest surface's world position, normal and outgoing flux. A small fixed sample map acts as a set of virtual diffuse emitters. Gather from it at world-space receiver positions using surface orientations, distance and receiver diffuse reflectance. The light view includes geometry outside the inspection camera. Scene or light changes replace the capture. Camera movement changes only the receiver pass. No previous image is sampled.
 
-The renderer feature supports scalar opaque Lit/OpenPBR, one directional light and emissive surfaces captured in that light view. It marches receiver-to-source segments against a higher-resolution linear light-space depth map. The nearest layer bounds what it can occlude. Occluded emissive discovery, multiple lights and production-scale sampling remain open.
+Gameplay capture collects opaque Lit and OpenPBR from loaded scenes in a camera-local volume. The directional RSM also samples realtime point/spot irradiance and emission on captured surfaces. Its auxiliary light-space depth map rejects some receiver-to-source paths. Depth-aware reconstruction filters the receiver texture before adding dynamic bounce to native ambient or explicitly replacing diffuse GI. Native material shading on receivers is unchanged.
 
 ## SSR-first hybrid reflections
 
-1. Build a conservative current-frame depth hierarchy and select a current-frame radiance source that cannot feed itself.
-2. Trace SSR first. Accept reliable hits using thickness, depth, facing, bounds and refinement checks. A resolved hit performs zero world traces.
-3. Mark misses and unreliable hits as unresolved. Compact them for indirect dispatch where the measured cost warrants it. An initial bounded implementation may early-out on resolved queries.
-4. Trace only unresolved rays against a world-space backend. Evaluate a software triangle BVH first for sharp fallback. Runtime probes or another world radiance approximation can cover broader lobes if qualified. Hardware tracing remains optional.
-5. Resolve exactly one radiance source per query. Match SSR and fallback in linear HDR and apply the same roughness, Fresnel, occlusion and environment policy once. If neither tracer hits, use the qualified native environment. Screen-edge confidence determines eligibility for fallback, with stable thresholds and spatial reconstruction to avoid seams.
+A current-frame screen trace reads the opaque HDR color, depth and GBuffer normal. It clips and marches in projected space, refines crossings and rejects inconsistent depth, facing and ray separation. It records screen hits, eligible misses and ineligible pixels separately.
 
-World diffuse GI continues independently when reflection work is disabled. Fallback shares scene metadata and suitable radiance inputs, and can use a separate acceleration structure.
+The optional software pass returns immediately for any pixel that SSR resolved. Other eligible rays traverse Unity's Unified Ray Tracing compute BVH over actual scene triangles. Off-screen hit radiance uses interpolated hit normals and UVs, texture tints, emission and approximate lighting. Nothing reads from the resolved camera color during tracing.
 
-## URP ownership and scheduling
+The pinned URP bridge redraws the opaque deferred materials with equal depth and applies the signed difference between traced and native base environment specular. Native diffuse, direct lights, emission and clear-coat lighting retain their contributions. Unresolved queries leave native environment reflections in place. GI is independent of these passes.
 
-Deferred+ is the primary target. The URP 17.6 bridge consumes current-frame irradiance in the native GBuffer pass. It replaces the diffuse irradiance input to the native material BRDF on depth-matched receivers. Native direct lighting, emission, material occlusion and reflection probes retain their existing evaluation. Other pixels and unsupported configurations use native URP lighting.
-
-RenderGraph declares the RSM, secondary depth and receiver dependencies. The feature owns the imported textures. Quality presets scale sample count, trace steps and receiver resolution. The reference target remains native 1080p, 120 FPS and a provisional 2.5 ms incremental budget.
+First-layer GI visibility, coarse world-hit shading and omitted deformed/cutout reflection geometry limit fidelity. See [PROGRESS.md](PROGRESS.md) for the tested configurations.

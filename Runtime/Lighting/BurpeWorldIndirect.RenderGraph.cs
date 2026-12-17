@@ -24,11 +24,12 @@ namespace ByKush.BURPE
             internal readonly Matrix4x4 VP;
             internal readonly Vector3 Eye,ToLight;
             internal readonly Color Color;
+            internal readonly BurpeSceneRegistry.LightRecord Main;
             internal readonly Vector2 Size;
 
-            internal LightFrame(Matrix4x4 vp,Vector3 eye,Vector3 toLight,Color color,Vector2 size)
+            internal LightFrame(Matrix4x4 vp,Vector3 eye,Vector3 toLight,Color color,Vector2 size,BurpeSceneRegistry.LightRecord main)
             {
-                VP=vp;Eye=eye;ToLight=toLight;Color=color;Size=size;
+                VP=vp;Eye=eye;ToLight=toLight;Color=color;Size=size;Main=main;
             }
         }
 
@@ -45,6 +46,7 @@ namespace ByKush.BURPE
             internal LightFrame Light;
             internal int Layers,Steps;
             internal float Distance,Intensity;
+            internal bool PreserveAmbient;
         }
 
         internal long AttachmentBytes=>Bytes(positions)+Bytes(normals)+Bytes(flux)+Bytes(depth)+
@@ -64,13 +66,20 @@ namespace ByKush.BURPE
 
         // Called while building one camera's graph. Imported textures remain owned by this instance.
         internal TextureHandle Record(RenderGraph graph,Camera camera,int layers,int divisor,
-            int visibilitySize,int steps,float intensity,float distance,int width,int height)
+            int visibilitySize,int steps,int lightBudget,float intensity,float distance,int width,int height,bool preserveAmbient)
         {
             Failure="";
             LastCaptureRebuilt=false;
-            if(!scope.IsValid()||!scope.isLoaded)return TextureHandle.nullHandle;
-            registry.Refresh(scope);
-            bool rebuild=!captured||recordedLayers!=layers||capturedRevision!=registry.Revision;
+            registry=BurpeSceneRegistry.RefreshGameplay();
+            Vector3 cameraPosition = camera.transform.position;
+            bool reframe = !captured || captureRadius != distance * 2 ||
+                (cameraPosition - captureCenter).sqrMagnitude > distance * distance * .125f;
+            if (reframe)
+            {
+                captureCenter = cameraPosition;
+                captureRadius = distance * 2;
+            }
+            bool rebuild=reframe||recordedLayers!=layers||capturedRevision!=registry.Revision;
             bool restored=!positions.IsCreated()||!normals.IsCreated()||!flux.IsCreated()||!depth.IsCreated()||
                 !visibility||!visibility.IsCreated()||!visibilityDepth||!visibilityDepth.IsCreated();
             try
@@ -80,14 +89,23 @@ namespace ByKush.BURPE
                 rebuild |= restored;
                 if(rebuild)
                 {
-                    var bounds=PrepareDraws(layers);
+                    var bounds = new Bounds(captureCenter, Vector3.one * (captureRadius * 2));
+                    // Fit the capture to nearby scene bounds while retaining a camera-local maximum.
+                    PrepareGameplayDraws(layers, bounds);
+                    if (sampleBounds.HasValue)
+                    {
+                        var world = sampleBounds.Value;
+                        var min = Vector3.Max(bounds.min, world.min);
+                        var max = Vector3.Min(bounds.max, world.max);
+                        bounds.SetMinMax(min, max);
+                    }
                     if(draws.Count==0)
                     {
                         captured=false;
                         Failure="No eligible BURP-E renderers on the selected layers.";
                         return TextureHandle.nullHandle;
                     }
-                    lightFrame=GetLightFrame(bounds,FindLight(layers));
+                    lightFrame=GetLightFrame(bounds,GatherLights(captureCenter,layers,lightBudget));
                 }
 
                 var p=graph.ImportTexture(captureHandles[0]);
@@ -122,12 +140,13 @@ namespace ByKush.BURPE
                     LastCaptureRebuilt=true;
                 }
 
+                GeometryUtility.CalculateFrustumPlanes(camera, receiverFrustum);
                 var output=graph.ImportTexture(receiverHandle,new ImportResourceParams{clearOnFirstUse=true,clearColor=Color.clear});
                 var outputDepth=graph.ImportTexture(receiverDepthHandle,new ImportResourceParams{clearOnFirstUse=true});
                 using(var pass=graph.AddRasterRenderPass<GatherData>(GatherSampler.name,out var data,GatherSampler))
                 {
                     data.Owner=this;data.Light=lightFrame;data.Steps=steps;
-                    data.Intensity=intensity;data.Distance=distance;data.Layers=camera.cullingMask;
+                    data.Intensity=intensity;data.Distance=distance;data.PreserveAmbient=preserveAmbient;data.Layers=camera.cullingMask;
                     data.View=camera.worldToCameraMatrix;
                     data.Projection=GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix,true)*data.View;
                     pass.UseTexture(p,AccessFlags.Read);pass.UseTexture(n,AccessFlags.Read);
@@ -171,8 +190,11 @@ namespace ByKush.BURPE
             inputs.SetFloat("_BurpeMaximumDistance",data.Distance);
             foreach(var draw in draws)
             {
-                if((data.Layers&(1<<draw.Layer))!=0)
-                    cmd.DrawMesh(draw.Mesh,draw.Transform,material,draw.Submesh,3,inputs);
+                if (!draw.Receives || (data.Layers & (1 << draw.Layer)) == 0 ||
+                    !GeometryUtility.TestPlanesAABB(receiverFrustum, draw.Bounds)) continue;
+                draw.Surface.BindCapture(inputs, draw.Mesh.HasVertexAttribute(VertexAttribute.Tangent));
+                inputs.SetFloat("_BurpePreserveAmbient", data.PreserveAmbient ? 1 : 0);
+                cmd.DrawMesh(draw.Mesh, draw.Transform, material, draw.Submesh, 3, inputs);
             }
             inputs.Clear();
         }

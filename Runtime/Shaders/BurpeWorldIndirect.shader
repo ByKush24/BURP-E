@@ -10,7 +10,18 @@ Shader "Hidden/BURP-E/World Indirect"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         float4x4 _BurpeViewProjection, _BurpeReceiverView, _BurpeLightVP;
+        #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Packing.hlsl"
         float4 _BurpeDiffuse, _BurpeEmission;
+        float4 _BurpeSurfaceTint, _BurpeSurfaceEmission, _BurpeSurfaceMetal, _BurpeSurfaceFlags;
+        TEXTURE2D(_BurpeBaseMap); SAMPLER(sampler_BurpeBaseMap);
+        TEXTURE2D(_BurpeMetalMap); SAMPLER(sampler_BurpeMetalMap);
+        TEXTURE2D(_BurpeNormalMap); SAMPLER(sampler_BurpeNormalMap);
+        TEXTURE2D(_BurpeEmitMap); SAMPLER(sampler_BurpeEmitMap);
+        float4 _BurpeBaseMapST, _BurpeMetalMapST, _BurpeNormalMapST, _BurpeEmitMapST;
+        float _BurpeBaseMapActive, _BurpeMetalMapActive, _BurpeNormalMapActive, _BurpeEmitMapActive;
+        int _BurpeLocalLightCount;
+        float4 _BurpeLocalPositions[32], _BurpeLocalColors[32], _BurpeLocalDirections[32], _BurpeLocalCones[32];
+        float _BurpePreserveAmbient;
         float3 _BurpeLightDirection, _BurpeLightColor;
         float _BurpeTexelArea;
         int _BurpeMapSize;
@@ -21,12 +32,20 @@ Shader "Hidden/BURP-E/World Indirect"
         int _BurpeVisibilitySize, _BurpeVisibilitySteps;
         static const float InvPi = 0.31830988618;
 
-        struct Attributes { float3 position : POSITION; float3 normal : NORMAL; };
+        struct Attributes
+        {
+            float3 position : POSITION;
+            float3 normal : NORMAL;
+            float4 tangent : TANGENT;
+            float2 uv : TEXCOORD0;
+        };
         struct Varyings
         {
             float4 clip : SV_POSITION;
             float3 position : TEXCOORD0;
             float3 normal : TEXCOORD1;
+            float4 tangent : TEXCOORD2;
+            float2 uv : TEXCOORD3;
         };
 
         Varyings Vert(Attributes input)
@@ -34,8 +53,55 @@ Shader "Hidden/BURP-E/World Indirect"
             Varyings output;
             output.position = TransformObjectToWorld(input.position);
             output.normal = TransformObjectToWorldNormal(input.normal);
+            output.uv = input.uv;
+            output.tangent = float4(TransformObjectToWorldDir(input.tangent.xyz, false),
+                                    input.tangent.w * GetOddNegativeScale());
             output.clip = mul(_BurpeViewProjection, float4(output.position, 1.0));
             return output;
+        }
+
+        float2 MapUV(float2 uv, float4 st) { return uv * st.xy + st.zw; }
+
+        float4 CapturedBase(Varyings input)
+        {
+            float4 base = _BurpeSurfaceTint;
+            if (_BurpeBaseMapActive > 0.5)
+                base *= SAMPLE_TEXTURE2D(_BurpeBaseMap, sampler_BurpeBaseMap, MapUV(input.uv, _BurpeBaseMapST));
+            if (_BurpeSurfaceFlags.y >= 0) clip(base.a - _BurpeSurfaceFlags.y);
+            return base;
+        }
+
+        float3 SurfaceNormal(Varyings input)
+        {
+            float3 normal = SafeNormalize(input.normal);
+            if (dot(normal, normal) < .1)
+                normal = SafeNormalize(cross(ddy(input.position), ddx(input.position)));
+            if (_BurpeNormalMapActive > 0.5)
+            {
+                float3 tangent = SafeNormalize(input.tangent.xyz);
+                float3 bitangent = cross(normal, tangent) * input.tangent.w;
+                float3 mapped = UnpackNormalScale(SAMPLE_TEXTURE2D(_BurpeNormalMap, sampler_BurpeNormalMap,
+                    MapUV(input.uv, _BurpeNormalMapST)), _BurpeSurfaceFlags.z);
+                normal = SafeNormalize(TransformTangentToWorld(mapped, float3x3(tangent, bitangent, normal)));
+            }
+            return normal;
+        }
+
+        float3 LocalIrradiance(float3 position, float3 normal)
+        {
+            float3 lighting = 0;
+            [loop] for (int i = 0; i < _BurpeLocalLightCount; i++)
+            {
+                float3 delta = _BurpeLocalPositions[i].xyz - position;
+                float distance2 = max(dot(delta, delta), .01);
+                float3 direction = delta * rsqrt(distance2);
+                float range = saturate(1 - distance2 * _BurpeLocalPositions[i].w);
+                float cone = saturate(dot(-direction, _BurpeLocalDirections[i].xyz) *
+                                      _BurpeLocalCones[i].x + _BurpeLocalCones[i].y);
+                lighting += _BurpeLocalColors[i].rgb * (range * range * cone * cone / distance2)
+                            * saturate(dot(normal, direction));
+            }
+            return lighting;
         }
 
         struct ReflectiveSample
@@ -48,22 +114,42 @@ Shader "Hidden/BURP-E/World Indirect"
         ReflectiveSample Capture(Varyings input)
         {
             ReflectiveSample output = (ReflectiveSample)0;
-            float3 normal = SafeNormalize(input.normal);
-            float facing = dot(normal, _BurpeLightDirection);
-            // Keep back-facing blockers in depth. Only a sampled facing surface emits flux.
+            float3 geometricNormal = SafeNormalize(input.normal);
+            if (dot(geometricNormal, geometricNormal) < .1)
+                geometricNormal = SafeNormalize(cross(ddy(input.position), ddx(input.position)));
+            float facing = dot(geometricNormal, _BurpeLightDirection);
+            float3 diffuse = _BurpeDiffuse.rgb;
+            float3 emission = _BurpeEmission.rgb;
+            float3 normal = geometricNormal;
+            if (_BurpeSurfaceFlags.x > .5)
+            {
+                diffuse = CapturedBase(input).rgb;
+                float metal = _BurpeSurfaceMetal.x;
+                if (_BurpeMetalMapActive > 0.5)
+                {
+                    float4 v = SAMPLE_TEXTURE2D(_BurpeMetalMap, sampler_BurpeMetalMap, MapUV(input.uv, _BurpeMetalMapST));
+                    metal = _BurpeSurfaceMetal.w > .5 ? Max3(v.r,v.g,v.b) : v[(int)_BurpeSurfaceMetal.y];
+                    metal = lerp(metal, 1 - metal, _BurpeSurfaceMetal.z);
+                }
+                diffuse *= 1 - saturate(metal);
+                emission = _BurpeSurfaceEmission.rgb;
+                if (_BurpeEmitMapActive > .5)
+                    emission *= SAMPLE_TEXTURE2D(_BurpeEmitMap, sampler_BurpeEmitMap, MapUV(input.uv, _BurpeEmitMapST)).rgb;
+                normal = SurfaceNormal(input);
+            }
             if (facing <= 0.0) return output;
-            // Projected light-texel area already contains the source cosine. Limit
-            // deprojection for emissive area at grazing incidence (cosine >= 0.1).
             float area = _BurpeTexelArea / max(facing, 0.1);
+            float3 outgoing = emission + diffuse * InvPi *
+                (_BurpeLightColor * saturate(dot(normal, _BurpeLightDirection)) + LocalIrradiance(input.position, normal));
             output.positionArea = float4(input.position, area);
             output.normal = float4(normal, 1.0);
-            output.flux = float4(_BurpeDiffuse.rgb * _BurpeLightColor * (_BurpeTexelArea * InvPi)
-                                  + _BurpeEmission.rgb * area, 1.0);
+            output.flux = float4(outgoing * area, 1.0);
             return output;
         }
 
         float VisibilityDepth(Varyings input) : SV_Target
         {
+            if (_BurpeSurfaceFlags.x > .5) CapturedBase(input);
             return dot(input.position - _BurpeLightEye, -_BurpeLightDirection);
         }
 
@@ -111,7 +197,7 @@ Shader "Hidden/BURP-E/World Indirect"
         float3 Gather(Varyings input, bool secondaryVisibility)
         {
             float3 irradiance = 0.0;
-            float3 receiverNormal = SafeNormalize(input.normal);
+            float3 receiverNormal = secondaryVisibility ? SurfaceNormal(input) : SafeNormalize(input.normal);
             [loop] for (int y = 0; y < _BurpeMapSize; y++)
             [loop] for (int x = 0; x < _BurpeMapSize; x++)
             {
@@ -147,8 +233,9 @@ Shader "Hidden/BURP-E/World Indirect"
 
         float4 Receiver(Varyings input) : SV_Target
         {
-            return float4(Gather(input, true) * _BurpeIntensity,
-                          -mul(_BurpeReceiverView, float4(input.position, 1)).z);
+            CapturedBase(input);
+            float depth = -mul(_BurpeReceiverView, float4(input.position, 1)).z;
+            return float4(Gather(input, true) * _BurpeIntensity, _BurpePreserveAmbient > .5 ? -depth : depth);
         }
         ENDHLSL
 

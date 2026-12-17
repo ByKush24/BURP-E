@@ -119,6 +119,7 @@ namespace ByKush.BURPE.Editor
             int index=Renderer(out var feature);
             var prior=EditorSceneManager.GetSceneManagerSetup();
             bool wasEnabled=feature.EnableGi;
+            bool preserveAmbient=feature.PreserveNativeAmbient;
             float priorIntensity=feature.Intensity;
             var lit=Shader.Find("Universal Render Pipeline/Lit");
             var pbr=Shader.Find("ByKush/OpenPBR Realtime");
@@ -157,6 +158,7 @@ namespace ByKush.BURPE.Editor
                     return sum/pixels.Length;
                 }
 
+                feature.PreserveNativeAmbient=false;
                 feature.EnableGi=false;
                 // The first request initializes the temporary camera and URP resources.
                 Capture();
@@ -226,7 +228,7 @@ namespace ByKush.BURPE.Editor
             finally
             {
                 feature.BypassVisibilityForValidation=false;
-                feature.EnableGi=wasEnabled;feature.Intensity=priorIntensity;
+                feature.EnableGi=wasEnabled;feature.Intensity=priorIntensity;feature.PreserveNativeAmbient=preserveAmbient;
                 target.Release();Object.DestroyImmediate(target);Object.DestroyImmediate(read);
                 Object.DestroyImmediate(neutral);Object.DestroyImmediate(colored);Object.DestroyImmediate(black);
                 EditorSceneManager.RestoreSceneManagerSetup(prior);

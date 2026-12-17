@@ -77,6 +77,19 @@ namespace ByKush.BURPE
         private readonly List<DirtyChange> changes=new List<DirtyChange>();
         private readonly HashSet<Mesh> explicitlyDirtyMeshes=new HashSet<Mesh>();
         private ulong nextId=1;
+        private static readonly BurpeSceneRegistry Gameplay = new();
+        private static int gameplayFrame = -1;
+
+        internal static BurpeSceneRegistry RefreshGameplay()
+        {
+            if (!Application.isPlaying || gameplayFrame != Time.frameCount)
+            {
+                Gameplay.Refresh(null, inspectRawMeshes:false);
+                gameplayFrame = Time.frameCount;
+            }
+            return Gameplay;
+        }
+
         public ulong Revision{get;private set;}
         public IReadOnlyDictionary<Component,Geometry> Geometries=>geometry;
         public IReadOnlyDictionary<Light,LightRecord> Lights=>lights;
@@ -87,7 +100,9 @@ namespace ByKush.BURPE
         // A same-layout procedural vertex mutation is not observable reliably via public
         // Mesh metadata. This hook is optional for custom mesh writers, not registration.
         public void NotifyMeshChanged(Mesh mesh){if(mesh)explicitlyDirtyMeshes.Add(mesh);}
-        public void Refresh(Scene? scope=null)
+        public void Refresh(Scene? scope=null) => Refresh(scope, inspectRawMeshes:true);
+
+        private void Refresh(Scene? scope, bool inspectRawMeshes)
         {
             changes.Clear();meshes.Clear();materials.Clear();
             foreach(var item in geometry.Values)item.Seen=false;
@@ -96,7 +111,7 @@ namespace ByKush.BURPE
             {
                 if(!renderer||!renderer.enabled||renderer.forceRenderingOff||!renderer.gameObject.activeInHierarchy||
                     !renderer.gameObject.scene.IsValid()||!renderer.gameObject.scene.isLoaded||(scope.HasValue&&!renderer.gameObject.scene.Equals(scope.Value)))continue;
-                CaptureRenderer(renderer);
+                CaptureRenderer(renderer,inspectRawMeshes);
             }
             foreach(var terrain in UnityEngine.Object.FindObjectsByType<Terrain>())
             {
@@ -104,7 +119,7 @@ namespace ByKush.BURPE
                     !terrain.gameObject.scene.IsValid()||!terrain.gameObject.scene.isLoaded||(scope.HasValue&&!terrain.gameObject.scene.Equals(scope.Value)))continue;
                 var b=terrain.terrainData.bounds;b.center+=terrain.transform.position;
                 CaptureGeometry(terrain,null,null,b,terrain.transform.localToWorldMatrix,GeometryState.Terrain,
-                    0,terrain.gameObject.layer,ShadowCastingMode.On,true,Array.Empty<BurpeMaterialSnapshot>());
+                    0,terrain.gameObject.layer,ShadowCastingMode.On,true,Array.Empty<BurpeMaterialSnapshot>(),inspectRawMeshes);
             }
             foreach(var light in UnityEngine.Object.FindObjectsByType<Light>())
             {
@@ -120,7 +135,7 @@ namespace ByKush.BURPE
             explicitlyDirtyMeshes.Clear();
             if(changes.Count>0)Revision++;
         }
-        private void CaptureRenderer(Renderer r)
+        private void CaptureRenderer(Renderer r,bool inspectRawMeshes)
         {
             Mesh mesh=null;BurpeMeshLayout layout=null;
             GeometryState state;
@@ -128,6 +143,7 @@ namespace ByKush.BURPE
             {
                 var filter=r.GetComponent<MeshFilter>();mesh=filter?filter.sharedMesh:null;
                 if(!mesh)state=GeometryState.MissingMesh;
+                else if (!inspectRawMeshes) state=GeometryState.MeshCandidate;
                 else
                 {
                     if(!meshes.TryGetValue(mesh,out layout)){layout=new BurpeMeshLayout(mesh);meshes.Add(mesh,layout);}
@@ -152,14 +168,14 @@ namespace ByKush.BURPE
                 if(state==GeometryState.MeshCandidate&&(slots[i]==null||slots[i].Kind==BurpeMaterialSnapshot.Model.Unsupported||slots[i].Transparent))
                     state=GeometryState.UnsupportedMaterial;
             }
-            if(state==GeometryState.MeshCandidate&&(layout==null||slots.Length!=layout.Submeshes.Length))
+            if(inspectRawMeshes&&state==GeometryState.MeshCandidate&&(layout==null||slots.Length!=layout.Submeshes.Length))
                 state=GeometryState.UnsupportedMaterial;
             if(state==GeometryState.MeshCandidate&&r.HasPropertyBlock())state=GeometryState.PropertyBlock;
             CaptureGeometry(r,mesh,layout,r.bounds,r.localToWorldMatrix,state,unchecked((uint)r.renderingLayerMask),r.gameObject.layer,
-                r.shadowCastingMode,r.receiveShadows,slots);
+                r.shadowCastingMode,r.receiveShadows,slots,inspectRawMeshes);
         }
         private void CaptureGeometry(Component source,Mesh mesh,BurpeMeshLayout layout,Bounds bounds,Matrix4x4 matrix,
-            GeometryState state,uint renderingLayers,int layer,ShadowCastingMode shadowMode,bool receiveShadows,BurpeMaterialSnapshot[] slots)
+            GeometryState state,uint renderingLayers,int layer,ShadowCastingMode shadowMode,bool receiveShadows,BurpeMaterialSnapshot[] slots,bool inspectRawMeshes)
         {
             bool exists=geometry.TryGetValue(source,out var item);
             if(!exists){item=new Geometry{Id=nextId++,Source=source};geometry.Add(source,item);}
@@ -169,7 +185,7 @@ namespace ByKush.BURPE
                 (layout==null?item.Layout!=null:!layout.SameLayout(item.Layout))||!SameMaterials(item.Materials,slots);
             // Unqualified deforming/override geometry is not a valid persistent cache.
             // Mark it dirty each refresh until a dedicated capture path exists.
-            if(state==GeometryState.Skinned||state==GeometryState.PropertyBlock||state==GeometryState.Terrain)altered=true;
+            if(inspectRawMeshes&&(state==GeometryState.Skinned||state==GeometryState.PropertyBlock||state==GeometryState.Terrain))altered=true;
             if(altered)changes.Add(new DirtyChange(item.Id,exists?ChangeKind.Changed:ChangeKind.Added,false,false,exists?item.Bounds:(Bounds?)null,bounds));
             item.Seen=true;item.Mesh=mesh;item.Layout=layout;item.Bounds=bounds;item.LocalToWorld=matrix;item.State=state;
             item.RenderingLayers=renderingLayers;item.Layer=layer;item.ShadowMode=shadowMode;item.ReceiveShadows=receiveShadows;item.Materials=slots;

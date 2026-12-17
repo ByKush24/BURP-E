@@ -5,7 +5,6 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
 using UnityEngine.Rendering.Universal;
-using UnityEngine.SceneManagement;
 
 [assembly:System.Runtime.CompilerServices.InternalsVisibleTo("ByKush.BURPE.Editor")]
 
@@ -23,9 +22,11 @@ namespace ByKush.BURPE
         [SerializeField, Min(.1f)] private float bounceDistance=8f;
         [SerializeField] private LayerMask geometryLayers=-1;
 
+        [SerializeField, Range(0,32)] private int localLightBudget=8;
+        [SerializeField] private bool preserveNativeAmbient=true;
+
         private GiPass pass;
         private BurpeWorldIndirect world;
-        private Scene scope;
         private Quality activeQuality;
         private Shader activeShader;
         public string Status {get;private set;}="";
@@ -37,6 +38,7 @@ namespace ByKush.BURPE
         public bool LastCaptureRebuilt=>world?.LastCaptureRebuilt??false;
 #if UNITY_EDITOR
         internal bool BypassVisibilityForValidation {get;set;}
+        internal bool PreserveNativeAmbient {get=>preserveNativeAmbient;set=>preserveNativeAmbient=value;}
 #endif
 
         public static void SetGpuTimingRecording(bool value)
@@ -121,35 +123,33 @@ namespace ByKush.BURPE
             {
                 var cameraData=frame.Get<UniversalCameraData>();
                 var camera=cameraData.camera;
-                var scene=camera.gameObject.scene;
-                if(!scene.IsValid()||!scene.isLoaded)return;
                 int samples=feature.quality==Quality.Low?8:feature.quality==Quality.High?24:12;
                 int visibilitySize=feature.quality==Quality.Low?64:feature.quality==Quality.High?192:128;
                 int steps=feature.quality==Quality.Low?6:feature.quality==Quality.High?14:10;
 #if UNITY_EDITOR
                 if(feature.BypassVisibilityForValidation)steps=0;
 #endif
-                int divisor=feature.quality==Quality.Low?3:2;
-                if(feature.world==null||!feature.scope.Equals(scene)||feature.activeQuality!=feature.quality||
+                int divisor=feature.quality==Quality.Low?4:feature.quality==Quality.High?2:3;
+                if(feature.world==null||feature.activeQuality!=feature.quality||
                     feature.activeShader!=feature.worldIndirectShader)
                 {
                     feature.ReleaseWorld();
                     try
                     {
-                        feature.world=new BurpeWorldIndirect(feature.worldIndirectShader,scene,samples);
-                        feature.scope=scene;feature.activeQuality=feature.quality;
+                        feature.world=new BurpeWorldIndirect(feature.worldIndirectShader,mapSize:samples);
+                        feature.activeQuality=feature.quality;
                         feature.activeShader=feature.worldIndirectShader;
                     }
                     catch(Exception ex){feature.Status=ex.Message;return;}
                 }
                 var descriptor=cameraData.cameraTargetDescriptor;
                 float distance=float.IsFinite(feature.bounceDistance)?Mathf.Max(.1f,feature.bounceDistance):8f;
-                var texture=feature.world.Record(graph,camera,feature.geometryLayers,divisor,visibilitySize,steps,
-                    feature.intensity,distance,descriptor.width,descriptor.height);
+                var texture=feature.world.Record(graph,camera,feature.geometryLayers,divisor,visibilitySize,steps,feature.localLightBudget,
+                    feature.intensity,distance,descriptor.width,descriptor.height,feature.preserveNativeAmbient);
                 if(texture.IsValid())
                 {
                     Bridge.Publish(frame,texture);
-                    feature.Status="Replacing diffuse GI on the selected layers.";
+                    feature.Status=$"GI active. {feature.world.SkippedGeometry} unsupported contributions skipped.";
                 }
                 else feature.Status=feature.world.Failure;
             }

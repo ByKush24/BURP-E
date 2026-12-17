@@ -1,0 +1,9 @@
+# Session 0010 — Gameplay rendering
+
+2026-12-17, starting from GitHub main `e48d51a`. Adopted the streamlined workflow from AGENTS.md and Ravie's handoff.
+
+- Extended the existing RSM capture to textured opaque Lit/OpenPBR across loaded scenes, camera-local bounds, emissives and a configurable realtime point/spot light budget. Kept native ambient by default. Unsupported sources are skipped individually.
+- Adapted the archive's screen-space traversal and added Unity Core RP Unified Ray Tracing's compute BVH for eligible misses. World hits sample scene triangles, UVs and texture tints. The upgraded URP bridge applies the specular difference using the native material BRDF. The renderer features and route view are independently configurable.
+- Unity 6000.6.2f1 / URP 17.6.0 / DX12 / RTX 3060 Laptop. C# and rendering shaders compiled. The isolated RSM regression passed. The textured FPS_PhysicalReactions scene rendered in TestGrnds Play Mode with features enabled and disabled. One 1920×1080 route capture classified 77,489 SSR, 33,345 triangle-hit and 348,841 unresolved display pixels. These are displayed pixels after upsampling.
+- Native 1080p gameplay averages in the final run were 0.13 ms capture/visibility, 1.89 ms gather, 0.17 ms SSR, 2.94 ms world pass including any BVH updates, and 0.433 ms native specular resolve. GI textures used 3,897,350 Unity-tracked bytes. Approximate sum 5.56 ms, above the target. These are Editor GPU markers and exclude CPU work and uninstrumented native-pass overhead.
+- Remaining limits are first-layer GI leakage, hard reflection transitions, approximate off-screen shading and unsupported deforming/terrain contributors. Standalone builds, Deferred parity and AMD/Vulkan are not qualified. Next, profile a standalone fixed-camera A/B and reduce software BVH cost.

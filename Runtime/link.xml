@@ -1,0 +1,5 @@
+<linker>
+  <assembly fullname="Unity.UnifiedRayTracing.Runtime">
+    <type fullname="UnityEngine.Rendering.UnifiedRayTracing.AccelStructAdapter" preserve="all" />
+  </assembly>
+</linker>
