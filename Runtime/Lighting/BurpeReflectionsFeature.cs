@@ -24,13 +24,25 @@ namespace ByKush.BURPE
         [SerializeField, Min(.1f)] private float screenDistance = 24;
         [SerializeField, Min(.01f)] private float screenThickness = .18f;
         [SerializeField, Min(.1f)] private float worldDistance = 36;
-        [SerializeField, Range(.15f, 1f)] private float worldMinimumSmoothness = .55f;
+        [SerializeField, Range(.15f, 1f)] private float maximumRoughness = .85f;
+        [SerializeField] private bool traceSkinnedMeshes = true;
+        [SerializeField, Min(0), Tooltip("Triangle budget for current-pose software BVH rebuilds. Zero is unlimited.")]
+        private int skinnedTriangleBudget = 32768;
+        [SerializeField, Min(0), Tooltip("Maximum number of deformed submeshes in the software BVH. Zero is unlimited.")]
+        private int skinnedSubmeshBudget = 3;
 
         internal static readonly ProfilingSampler ScreenSampler = new("BURP-E SSR");
+        internal static readonly ProfilingSampler PrepareSampler = new("BURP-E reflection preparation");
+        internal static readonly ProfilingSampler FilterSampler = new("BURP-E spatial reflection filter");
         internal static readonly ProfilingSampler WorldSampler = new("BURP-E unresolved triangle reflections");
 
         private static readonly Type BridgeType = typeof(UniversalRenderer).Assembly.GetType(
             "UnityEngine.Rendering.Universal.Internal.BurpeDiffuseBridge");
+        private delegate TextureHandle RecordDepthHierarchy(RenderGraph graph, TextureHandle depth, Material material,
+            Vector4[] layout);
+        private static readonly RecordDepthHierarchy BuildDepth =
+            (RecordDepthHierarchy)BridgeType?.GetMethod("RecordReflectionDepth", BindingFlags.Public | BindingFlags.Static)
+                ?.CreateDelegate(typeof(RecordDepthHierarchy));
         private static readonly Action<RenderGraph, ContextContainer, TextureHandle, float> Resolve =
             (Action<RenderGraph, ContextContainer, TextureHandle, float>)BridgeType
                 ?.GetMethod("RecordReflectionResolve", BindingFlags.Public | BindingFlags.Static)
@@ -62,7 +74,7 @@ namespace ByKush.BURPE
                 Status = "Disabled";
                 return;
             }
-            if (Resolve == null || !material)
+            if (Resolve == null || BuildDepth == null || !material || !SystemInfo.supportsComputeShaders)
             {
                 Status = "Install the current URP bridge and assign the screen trace shader.";
                 return;
@@ -87,6 +99,9 @@ namespace ByKush.BURPE
         {
             private readonly BurpeReflectionsFeature feature;
             private static readonly int Depth = Shader.PropertyToID("_BurpeTraceDepth");
+            private static readonly int Hierarchy = Shader.PropertyToID("_BurpeDepthHierarchy");
+            private static readonly int Layout = Shader.PropertyToID("_BurpeDepthLayout");
+            private static readonly int Mips = Shader.PropertyToID("_BurpeRadianceMips");
             private static readonly int Normals = Shader.PropertyToID("_BurpeTraceNormals");
             private static readonly int Flags = Shader.PropertyToID("_BurpeTraceFlags");
             private static readonly int Settings = Shader.PropertyToID("_BurpeTraceSettings");
@@ -102,9 +117,63 @@ namespace ByKush.BURPE
 
             private sealed class TraceData
             {
-                internal TextureHandle Source, Depth, Normals, Flags;
+                internal TextureHandle Source, Depth, Normals, Flags, Hierarchy, Mips;
+                internal Vector4[] Layout;
                 internal Material Material;
                 internal Vector4 Settings;
+            }
+
+            private sealed class MipData
+            {
+                internal TextureHandle Texture;
+            }
+
+            private static TextureHandle RecordRadianceMips(RenderGraph graph, TextureHandle sceneColor)
+            {
+                var desc = graph.GetTextureDesc(sceneColor);
+                desc.name = "BURP-E opaque radiance mips";
+                desc.width = Mathf.Max(1, desc.width / 2);
+                desc.height = Mathf.Max(1, desc.height / 2);
+                desc.colorFormat = GraphicsFormat.B10G11R11_UFloatPack32;
+                desc.msaaSamples = MSAASamples.None;
+                desc.depthBufferBits = DepthBits.None;
+                desc.filterMode = FilterMode.Trilinear;
+                desc.useMipMap = true;
+                desc.autoGenerateMips = false;
+                var mips = graph.CreateTexture(desc);
+                graph.AddBlitPass(sceneColor, mips, Vector2.one, Vector2.zero, passName:"BURP-E radiance copy");
+                using var builder = graph.AddUnsafePass<MipData>("BURP-E radiance prefilter", out var data);
+                data.Texture = mips;
+                builder.UseTexture(mips, AccessFlags.ReadWrite);
+                builder.SetRenderFunc(static (MipData d, UnsafeGraphContext ctx) =>
+                    CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd).GenerateMips(d.Texture));
+                return mips;
+            }
+
+            private static TextureHandle Reconstruct(RenderGraph graph, Material material, TextureHandle traced,
+                TextureHandle depth, TextureHandle normals)
+            {
+                var desc = graph.GetTextureDesc(traced);
+                desc.name = "BURP-E spatial reflection radiance";
+                desc.enableRandomWrite = false;
+                var target = graph.CreateTexture(desc);
+                using var builder = graph.AddRasterRenderPass<TraceData>(FilterSampler.name, out var data, FilterSampler);
+                data.Source = traced;
+                data.Depth = depth;
+                data.Normals = normals;
+                data.Material = material;
+                builder.UseTexture(traced);
+                builder.UseTexture(depth);
+                builder.UseTexture(normals);
+                builder.SetRenderAttachment(target, 0, AccessFlags.Write);
+                builder.AllowGlobalStateModification(true);
+                builder.SetRenderFunc(static (TraceData d, RasterGraphContext ctx) =>
+                {
+                    ctx.cmd.SetGlobalTexture(Depth, d.Depth);
+                    ctx.cmd.SetGlobalTexture(Normals, d.Normals);
+                    Blitter.BlitTexture(ctx.cmd, d.Source, Fullscreen, d.Material, 3);
+                });
+                return target;
             }
 
             public override void RecordRenderGraph(RenderGraph graph, ContextContainer frame)
@@ -126,6 +195,13 @@ namespace ByKush.BURPE
                 }
 
                 var source = resources.activeColorTexture;
+                var depthLayout = new Vector4[8];
+                TextureHandle depthPyramid, radiance;
+                using (new RenderGraphProfilingScope(graph, PrepareSampler))
+                {
+                    depthPyramid = BuildDepth(graph, resources.cameraDepthTexture, feature.material, depthLayout);
+                    radiance = RecordRadianceMips(graph, source);
+                }
                 var desc = graph.GetTextureDesc(source);
                 int divisor = Mathf.Max(1, feature.resolutionDivisor);
                 desc.name = "BURP-E resolved reflection radiance";
@@ -137,6 +213,10 @@ namespace ByKush.BURPE
                 desc.enableRandomWrite = doWorld;
                 desc.clearBuffer = false;
                 var traced = graph.CreateTexture(desc);
+                var queryDesc = desc;
+                queryDesc.name = "BURP-E reflection ray directions";
+                queryDesc.enableRandomWrite = false;
+                var directions = graph.CreateTexture(queryDesc);
 
                 using (var builder = graph.AddRasterRenderPass<TraceData>(ScreenSampler.name, out var data, ScreenSampler))
                 {
@@ -145,16 +225,25 @@ namespace ByKush.BURPE
                     data.Flags = gb[0];
                     data.Normals = gb[2];
                     data.Material = feature.material;
-                    data.Settings = new Vector4(0, feature.screenSteps, feature.screenDistance, feature.screenThickness);
+                    data.Hierarchy = depthPyramid;
+                    data.Layout = depthLayout;
+                    data.Mips = radiance;
+                    data.Settings = new Vector4(feature.maximumRoughness, feature.screenSteps, feature.screenDistance, feature.screenThickness);
                     builder.UseTexture(data.Source);
                     builder.UseTexture(data.Depth);
                     builder.UseTexture(data.Flags);
+                    builder.UseTexture(data.Hierarchy);
+                    builder.UseTexture(data.Mips);
                     builder.UseTexture(data.Normals);
                     builder.SetRenderAttachment(traced, 0, AccessFlags.Write);
+                    builder.SetRenderAttachment(directions, 1, AccessFlags.Write);
                     builder.AllowGlobalStateModification(true);
                     builder.SetRenderFunc(static (TraceData d, RasterGraphContext ctx) =>
                     {
                         ctx.cmd.SetGlobalTexture(Depth, d.Depth);
+                        ctx.cmd.SetGlobalTexture(Hierarchy, d.Hierarchy);
+                        ctx.cmd.SetGlobalVectorArray(Layout, d.Layout);
+                        ctx.cmd.SetGlobalTexture(Mips, d.Mips);
                         ctx.cmd.SetGlobalTexture(Flags, d.Flags);
                         ctx.cmd.SetGlobalTexture(Normals, d.Normals);
                         ctx.cmd.SetGlobalVector(Settings, d.Settings);
@@ -167,7 +256,8 @@ namespace ByKush.BURPE
                 {
                     var camera = frame.Get<UniversalCameraData>();
                     feature.world.Record(graph, camera, resources.cameraDepthTexture, gb[2],
-                        traced, desc.width, desc.height, feature.worldDistance, feature.worldMinimumSmoothness);
+                        traced, directions, source, radiance, desc.width, desc.height, feature.worldDistance,
+                        feature.traceSkinnedMeshes, feature.skinnedTriangleBudget, feature.skinnedSubmeshBudget);
                     feature.Status += " " + feature.world.Status;
                 }
                 else if (feature.unresolvedWorldTrace)
@@ -182,7 +272,11 @@ namespace ByKush.BURPE
                     graph.AddBlitPass(blit, "BURP-E reflection routes");
                     resources.cameraColor = debug;
                 }
-                else Resolve(graph, frame, traced, feature.intensity);
+                else
+                {
+                    var filtered = Reconstruct(graph, feature.material, traced, resources.cameraDepthTexture, gb[2]);
+                    Resolve(graph, frame, filtered, feature.intensity);
+                }
             }
         }
     }

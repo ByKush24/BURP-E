@@ -14,6 +14,8 @@ namespace ByKush.BURPE
     {
         private const string AccelName = "_BurpeWorldScene";
         private const int AtlasSize = 64;
+        internal static readonly ProfilingSampler BuildSampler = new("BURP-E software BVH build");
+        internal static readonly ProfilingSampler TraversalSampler = new("BURP-E compacted triangle traversal");
         private static readonly Type AdapterType = typeof(RayTracingContext).Assembly.GetType(
             "UnityEngine.Rendering.UnifiedRayTracing.AccelStructAdapter");
 
@@ -26,7 +28,15 @@ namespace ByKush.BURPE
         private IDisposable adapter;
         private RayTracingContext context;
         private IRayTracingShader shader;
-        private GraphicsBuffer scratch, surfaces;
+        private GraphicsBuffer scratch, surfaces, unresolved, dispatchArgs;
+        private ComputeShader compactShader;
+        private int compactKernel;
+        private readonly List<Skin> staleSkins = new();
+        private readonly Dictionary<ulong, Skin> skins = new();
+        private int skinnedCount, cutoutCount, skinTriangles, skinCandidatesCount;
+        private bool previousSkinSetting;
+        private int previousSkinBudget, previousSubmeshBudget;
+        private int previousSkinFrame = -1;
         private RenderTexture atlas;
         private AddMesh add;
         private Action<ulong> remove;
@@ -43,7 +53,11 @@ namespace ByKush.BURPE
         private readonly List<BurpeMaterialSnapshot> materialSnapshots = new() { null };
         private bool materialsDirty = true;
         private readonly List<Texture> textures = new();
+        private readonly List<uint> textureVersions = new();
+        private readonly HashSet<int> textureCopies = new();
         private readonly Dictionary<Renderer, bool> lodMembership = new();
+        private readonly List<BurpeSceneRegistry.Geometry> skinCandidates = new();
+        private readonly HashSet<ulong> selectedSkins = new();
         private ulong sceneRevision = ulong.MaxValue;
         private int lastCameraMask;
         private bool sceneDirty, atlasDirty;
@@ -64,19 +78,83 @@ namespace ByKush.BURPE
             internal Matrix4x4 Transform;
             internal uint[] Materials;
             internal uint[] Mask;
+            internal bool[] Opaque;
             internal ulong Frame;
+        }
+
+        private sealed class Skin
+        {
+            internal readonly ulong Id;
+            internal readonly Mesh Source, Baked;
+            private readonly Transform[] bones;
+            private readonly Matrix4x4[] pose;
+            private readonly float[] shapes;
+            private readonly Matrix4x4[] currentPose;
+            private readonly float[] currentShapes;
+            private bool baked;
+
+            internal Skin(ulong id, SkinnedMeshRenderer renderer)
+            {
+                Id = id;
+                Source = renderer.sharedMesh;
+                Baked = new Mesh { name = "BURP-E software BVH skin", hideFlags = HideFlags.HideAndDontSave };
+                Baked.MarkDynamic();
+                bones = renderer.bones;
+                pose = new Matrix4x4[bones.Length];
+                currentPose = new Matrix4x4[bones.Length];
+                shapes = new float[Source.blendShapeCount];
+                currentShapes = new float[shapes.Length];
+            }
+
+            internal bool HasPoseChanged(SkinnedMeshRenderer renderer)
+            {
+                bool changed = !baked;
+                var worldToLocal = renderer.transform.worldToLocalMatrix;
+                for (int i = 0; i < bones.Length; i++)
+                {
+                    var matrix = bones[i] ? worldToLocal * bones[i].localToWorldMatrix : Matrix4x4.zero;
+                    currentPose[i] = matrix;
+                    // Compare against the mesh in the BVH so subpixel changes accumulate.
+                    if (!changed && PoseChanged(pose[i], matrix))
+                        changed = true;
+                }
+                for (int i = 0; i < shapes.Length; i++)
+                {
+                    float weight = renderer.GetBlendShapeWeight(i);
+                    if (Mathf.Abs(weight - shapes[i]) > .05f) changed = true;
+                    currentShapes[i] = weight;
+                }
+                if (changed)
+                {
+                    Array.Copy(currentPose, pose, pose.Length);
+                    Array.Copy(currentShapes, shapes, shapes.Length);
+                    baked = true;
+                }
+                return changed;
+            }
+
+            private static bool PoseChanged(Matrix4x4 previous, Matrix4x4 current)
+            {
+                const float positionEpsilon = .001f;
+                const float basisEpsilon = .002f;
+                if ((previous.GetColumn(3) - current.GetColumn(3)).sqrMagnitude > positionEpsilon * positionEpsilon)
+                    return true;
+                for (int axis = 0; axis < 3; axis++)
+                    if ((previous.GetColumn(axis) - current.GetColumn(axis)).sqrMagnitude > basisEpsilon * basisEpsilon)
+                        return true;
+                return false;
+            }
         }
 
         private sealed class WorldData
         {
             internal BurpeReflectionWorld Owner;
-            internal TextureHandle Depth, Normals, Traced;
+            internal TextureHandle Depth, Normals, Traced, Directions, Source, Mips;
             internal int Width, Height;
-            internal bool OctNormals;
-            internal Vector4 Eye, Forward, SunDirection, SunColor;
+            internal Vector4 Eye, SunDirection, SunColor;
             internal Vector4 AmbientRight, AmbientLeft, AmbientUp, AmbientDown, AmbientFront, AmbientBack;
-            internal Matrix4x4 InverseVP;
-            internal float Distance, MinimumSmoothness;
+            internal Matrix4x4 InverseVP, VP, View;
+            internal float Distance, ProjectionPixels;
         }
 
         internal bool Ready => shader != null;
@@ -112,6 +190,11 @@ namespace ByKush.BURPE
                     typeof(CommandBuffer), typeof(string), typeof(IRayTracingShader));
                 build = Bind<BuildScene>("Build", typeof(CommandBuffer), typeof(GraphicsBuffer).MakeByRefType());
                 nextFrame = Bind<Action>("NextFrame");
+                compactShader = Resources.Load<ComputeShader>("BurpeReflectionWork");
+                if (!compactShader) throw new InvalidOperationException("Reflection query compaction shader is missing.");
+                compactKernel = compactShader.FindKernel("Compact");
+                dispatchArgs = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Structured, 3, 4);
+                dispatchArgs.SetData(new uint[] { 0, 1, 1 });
                 shader = context.CreateRayTracingShader(computeShader);
                 Status = "Selective software triangle tracing active.";
             }
@@ -126,19 +209,34 @@ namespace ByKush.BURPE
             (T)AdapterType.GetMethod(name, parameters).CreateDelegate(typeof(T), adapter);
 
         internal void Record(RenderGraph graph, UniversalCameraData camera, TextureHandle depth, TextureHandle normals,
-            TextureHandle traced, int width, int height, float distance, float minimumSmoothness)
+            TextureHandle traced, TextureHandle directions, TextureHandle source, TextureHandle mips,
+            int width, int height, float distance, bool traceSkinned, int skinBudget, int submeshBudget)
         {
             try
             {
                 registry = BurpeSceneRegistry.RefreshGameplay();
                 cameraMask = camera.camera.cullingMask;
-                if (registry.Revision != sceneRevision || lastCameraMask != cameraMask)
+                if (registry.Revision != sceneRevision || lastCameraMask != cameraMask ||
+                    traceSkinned != previousSkinSetting || skinBudget != previousSkinBudget ||
+                    submeshBudget != previousSubmeshBudget ||
+                    (traceSkinned && previousSkinFrame != Time.frameCount && skinCandidatesCount > 0))
                 {
-                    RefreshInstances();
+                    RefreshInstances(traceSkinned, Mathf.Max(0, skinBudget), Mathf.Max(0, submeshBudget),
+                        camera.camera.transform.position);
+                    previousSubmeshBudget = submeshBudget;
+                    previousSkinBudget = skinBudget;
+                    previousSkinSetting = traceSkinned;
+                    previousSkinFrame = Time.frameCount;
                     sceneRevision = registry.Revision;
                     lastCameraMask = cameraMask;
                 }
                 if (instances.Count == 0) { Status = "No eligible meshes for world reflections."; return; }
+                int pixelCount = width * height;
+                if (unresolved == null || unresolved.count < pixelCount)
+                {
+                    unresolved?.Dispose();
+                    unresolved = new GraphicsBuffer(GraphicsBuffer.Target.Append, pixelCount, sizeof(uint));
+                }
                 RayTracingHelper.ResizeScratchBufferForTrace(shader, (uint)width, (uint)height, 1, ref scratch);
 
                 using var builder = graph.AddUnsafePass<WorldData>(BurpeReflectionsFeature.WorldSampler.name,
@@ -150,13 +248,17 @@ namespace ByKush.BURPE
                 data.Width = width;
                 data.Height = height;
                 data.Distance = distance;
-                data.MinimumSmoothness = minimumSmoothness;
-                data.OctNormals = Shader.IsKeywordEnabled("_GBUFFER_NORMALS_OCT");
+                data.Directions = directions;
+                data.Source = source;
+                data.Mips = mips;
                 var cam = camera.camera;
                 data.Eye = cam.transform.position;
                 data.Eye.w = cam.orthographic ? 1 : 0;
-                data.Forward = cam.transform.forward;
-                data.InverseVP = (GL.GetGPUProjectionMatrix(camera.GetProjectionMatrix(), true) * camera.GetViewMatrix()).inverse;
+                var projection = GL.GetGPUProjectionMatrix(camera.GetProjectionMatrix(), true);
+                data.View = camera.GetViewMatrix();
+                data.VP = projection * data.View;
+                data.InverseVP = data.VP.inverse;
+                data.ProjectionPixels = Mathf.Abs(projection.m11) * camera.cameraTargetDescriptor.height * .5f;
                 var sun = RenderSettings.sun;
                 if (!sun || !sun.isActiveAndEnabled || sun.type != LightType.Directional)
                 {
@@ -177,10 +279,13 @@ namespace ByKush.BURPE
                 builder.UseTexture(depth);
                 builder.UseTexture(normals);
                 builder.UseTexture(traced, AccessFlags.ReadWrite);
+                builder.UseTexture(directions);
+                builder.UseTexture(source);
+                builder.UseTexture(mips);
                 builder.AllowPassCulling(false);
                 builder.SetRenderFunc(static (WorldData d, UnsafeGraphContext ctx) =>
                     d.Owner.Dispatch(d, CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd)));
-                Status = $"Selective software triangle tracing active on {instances.Count} renderers.";
+                Status = $"Software BVH on {instances.Count} renderers ({skinnedCount}/{skinCandidatesCount} skinned, {skinTriangles} deformed triangles, {cutoutCount} cutout submeshes).";
             }
             catch (Exception error)
             {
@@ -190,7 +295,7 @@ namespace ByKush.BURPE
             }
         }
 
-        private void RefreshInstances()
+        private void RefreshInstances(bool traceSkinned, int skinBudget, int submeshBudget, Vector3 cameraPosition)
         {
             lodMembership.Clear();
             foreach (var group in UnityEngine.Object.FindObjectsByType<LODGroup>())
@@ -203,13 +308,17 @@ namespace ByKush.BURPE
                             lodMembership[renderer] = i == 0;
             }
 
+            SelectSkins(traceSkinned, skinBudget, submeshBudget, cameraPosition);
             ulong frame = registry.Revision + 1;
+            skinnedCount = cutoutCount = 0;
+            staleSkins.Clear();
             // The camera mask can change without changing the registry revision.
             foreach (var instance in instances.Values) instance.Frame = 0;
 
             foreach (var geometry in registry.Geometries.Values)
             {
-                if (geometry.Source is not MeshRenderer renderer || !geometry.Mesh ||
+                if (geometry.Source is not Renderer renderer || !geometry.Mesh ||
+                    (renderer is not MeshRenderer && !selectedSkins.Contains(geometry.Id)) ||
                     (cameraMask.value & (1 << geometry.Layer)) == 0 ||
                     (lodMembership.TryGetValue(renderer, out bool highest) && !highest) ||
                     geometry.ShadowMode == ShadowCastingMode.ShadowsOnly) continue;
@@ -227,22 +336,38 @@ namespace ByKush.BURPE
                 {
                     triangleMesh &= mesh.GetTopology(i) == MeshTopology.Triangles && mesh.GetIndexCount(i) > 0;
                     var surface = i < geometry.Materials.Length ? geometry.Materials[i] : null;
-                    if (surface == null || surface.Transparent || surface.AlphaClip ||
+                    if (surface == null || surface.Transparent ||
                         surface.Kind == BurpeMaterialSnapshot.Model.Unsupported) continue;
                     ids[i] = RegisterMaterial(surface);
+                    if (renderer is SkinnedMeshRenderer) ids[i] |= 0x80000000u;
                     masks[i] = 1;
-                    opaque[i] = true;
+                    opaque[i] = !surface.AlphaClip;
                     eligible = true;
                 }
                 if (!triangleMesh || !eligible) continue;
                 // Unity's software builder consumes FP32 positions directly.
-                if (mesh.GetVertexAttributeFormat(VertexAttribute.Position) != VertexAttributeFormat.Float32)
+                if (renderer is MeshRenderer && mesh.GetVertexAttributeFormat(VertexAttribute.Position) != VertexAttributeFormat.Float32)
                     continue;
+
+                bool poseChanged = false;
+                if (renderer is SkinnedMeshRenderer skinned)
+                {
+                    if (!skins.TryGetValue(geometry.Id, out var skin) || skin.Source != mesh)
+                    {
+                        if (skin != null) staleSkins.Add(skin);
+                        skins[geometry.Id] = skin = new Skin(geometry.Id, skinned);
+                    }
+                    poseChanged = skin.HasPoseChanged(skinned);
+                    mesh = skin.Baked;
+                    skinnedCount++;
+                }
+                for (int i = 0; i < count; i++)
+                    if (masks[i] != 0 && !opaque[i]) cutoutCount++;
 
                 if (instances.TryGetValue(geometry.Id, out var instance))
                 {
-                    if (instance.Mesh == mesh && ids.AsSpan().SequenceEqual(instance.Materials) &&
-                        masks.AsSpan().SequenceEqual(instance.Mask))
+                    if (!poseChanged && instance.Mesh == mesh && ids.AsSpan().SequenceEqual(instance.Materials) &&
+                        masks.AsSpan().SequenceEqual(instance.Mask) && opaque.AsSpan().SequenceEqual(instance.Opaque))
                     {
                         if (instance.Transform != transform)
                         {
@@ -256,9 +381,16 @@ namespace ByKush.BURPE
                     remove(geometry.Id);
                 }
 
+                if (poseChanged) ((SkinnedMeshRenderer)renderer).BakeMesh(mesh, false);
+                if (mesh.vertexCount == 0)
+                {
+                    instances.Remove(geometry.Id);
+                    sceneDirty = true;
+                    continue;
+                }
                 add(geometry.Id, mesh, transform, masks, ids, opaque, geometry.RenderingLayers);
                 instances[geometry.Id] = new Instance
-                    { Mesh = mesh, Transform = transform, Materials = ids, Mask = masks, Frame = frame };
+                    { Mesh = mesh, Transform = transform, Materials = ids, Mask = masks, Opaque = opaque, Frame = frame };
                 sceneDirty = true;
             }
 
@@ -269,8 +401,10 @@ namespace ByKush.BURPE
             {
                 remove(id);
                 instances.Remove(id);
+                if (skins.Remove(id, out var skin)) staleSkins.Add(skin);
                 sceneDirty = true;
             }
+            foreach (var skin in staleSkins) ReleaseSkin(skin.Baked);
 
             if (surfaces == null || surfaces.count < materialData.Count)
             {
@@ -293,11 +427,60 @@ namespace ByKush.BURPE
                     dimension = TextureDimension.Tex2DArray,
                     volumeDepth = slices,
                     wrapMode = TextureWrapMode.Repeat,
-                    filterMode = FilterMode.Bilinear,
+                    filterMode = FilterMode.Trilinear,
+                    useMipMap = true,
+                    autoGenerateMips = false,
                     hideFlags = HideFlags.HideAndDontSave
                 };
                 if (!atlas.Create()) throw new InvalidOperationException("Unable to allocate reflection material textures.");
                 atlasDirty = true;
+                for (int i = 0; i < textures.Count; i++) textureCopies.Add(i);
+            }
+        }
+
+        private void SelectSkins(bool enabled, int budget, int submeshBudget, Vector3 cameraPosition)
+        {
+            selectedSkins.Clear();
+            skinCandidates.Clear();
+            skinTriangles = skinCandidatesCount = 0;
+            if (!enabled) return;
+
+            foreach (var geometry in registry.Geometries.Values)
+            {
+                if (geometry.Source is not SkinnedMeshRenderer renderer || !geometry.Mesh ||
+                    (cameraMask.value & (1 << geometry.Layer)) == 0 ||
+                    (lodMembership.TryGetValue(renderer, out bool highest) && !highest) ||
+                    geometry.ShadowMode == ShadowCastingMode.ShadowsOnly) continue;
+                bool supported = false;
+                foreach (var surface in geometry.Materials)
+                    if (surface != null && !surface.Transparent && surface.Kind != BurpeMaterialSnapshot.Model.Unsupported)
+                    { supported = true; break; }
+                if (supported) skinCandidates.Add(geometry);
+            }
+
+            // Rank by approximate projected area, including off-screen actors.
+            // Prefer an existing entry at similar scores to avoid BVH churn.
+            float Priority(BurpeSceneRegistry.Geometry geometry) =>
+                geometry.Bounds.extents.sqrMagnitude /
+                Mathf.Max(.06f, geometry.Bounds.SqrDistance(cameraPosition)) *
+                (skins.ContainsKey(geometry.Id) ? 1.15f : 1f);
+            skinCandidates.Sort((a,b) =>
+            {
+                int order = Priority(b).CompareTo(Priority(a));
+                return order != 0 ? order : a.Id.CompareTo(b.Id);
+            });
+            skinCandidatesCount = skinCandidates.Count;
+            int submeshes = 0;
+            foreach (var geometry in skinCandidates)
+            {
+                if (submeshBudget > 0 && submeshes + geometry.Mesh.subMeshCount > submeshBudget) continue;
+                long triangles = 0;
+                for (int i = 0; i < geometry.Mesh.subMeshCount; i++)
+                    triangles += geometry.Mesh.GetIndexCount(i) / 3;
+                if (budget > 0 && skinTriangles + triangles > budget) continue;
+                skinTriangles += (int)triangles;
+                submeshes += geometry.Mesh.subMeshCount;
+                selectedSkins.Add(geometry.Id);
             }
         }
 
@@ -305,8 +488,8 @@ namespace ByKush.BURPE
         {
             bool existing = materialIds.TryGetValue(surface.Material, out uint id);
             if (existing && surface.Same(materialSnapshots[(int)id])) return id;
-            surface.GetReflectionSurface(out var tint, out var emission, out var baseMap, out var emissionMap);
-            var maps = new Vector4(RegisterTexture(baseMap.Texture), RegisterTexture(emissionMap.Texture), 0, 0);
+            surface.GetReflectionSurface(out var tint, out var emission, out var baseMap, out var emissionMap, out float cutoff);
+            var maps = new Vector4(RegisterTexture(baseMap.Texture), RegisterTexture(emissionMap.Texture), cutoff, 0);
             var data = new Surface
             {
                 Tint = tint, Emission = emission, Maps = maps,
@@ -326,17 +509,28 @@ namespace ByKush.BURPE
                 materialIds.Add(surface.Material, id);
             }
             materialsDirty = true;
-            atlasDirty = true;
             return id;
         }
 
         private int RegisterTexture(Texture texture)
         {
             if (!texture || texture.dimension != TextureDimension.Tex2D) return -1;
-            if (textureIds.TryGetValue(texture, out int index)) return index;
+            if (textureIds.TryGetValue(texture, out int index))
+            {
+                if (textureVersions[index] != texture.updateCount)
+                {
+                    textureVersions[index] = texture.updateCount;
+                    textureCopies.Add(index);
+                    atlasDirty = true;
+                }
+                return index;
+            }
             if (textures.Count >= SystemInfo.maxTextureArraySlices) return -1;
             index = textures.Count;
             textures.Add(texture);
+            textureVersions.Add(texture.updateCount);
+            textureCopies.Add(index);
+            atlasDirty = true;
             textureIds.Add(texture, index);
             return index;
         }
@@ -345,24 +539,37 @@ namespace ByKush.BURPE
         {
             if (atlasDirty)
             {
-                for (int i = 0; i < textures.Count; i++)
-                    cmd.Blit(textures[i], new RenderTargetIdentifier(atlas, 0, CubemapFace.Unknown, i));
+                foreach (int i in textureCopies)
+                    if (textures[i]) cmd.Blit(textures[i], new RenderTargetIdentifier(atlas, 0, CubemapFace.Unknown, i));
+                if (textureCopies.Count > 0) cmd.GenerateMips(atlas);
+                textureCopies.Clear();
                 atlasDirty = false;
             }
             nextFrame();
             if (sceneDirty)
             {
-                build(cmd, ref scratch);
+                using (new ProfilingScope(cmd, BuildSampler))
+                    build(cmd, ref scratch);
                 sceneDirty = false;
             }
+            cmd.SetBufferCounterValue(unresolved, 0);
+            cmd.SetComputeTextureParam(compactShader, compactKernel, "_ReflectionRoutes", d.Traced);
+            cmd.SetComputeTextureParam(compactShader, compactKernel, "_ReflectionNormals", d.Normals);
+            cmd.SetComputeBufferParam(compactShader, compactKernel, "_Unresolved", unresolved);
+            cmd.DispatchCompute(compactShader, compactKernel, (d.Width + 7) / 8, (d.Height + 7) / 8, 1);
+            cmd.CopyCounterValue(unresolved, dispatchArgs, 0);
+
             bind(cmd, AccelName, shader);
+            shader.SetBufferParam(cmd, Shader.PropertyToID("_BurpeUnresolved"), unresolved);
+            shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldDirections"), d.Directions);
+            shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldSource"), d.Source);
+            shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldMips"), d.Mips);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldResult"), d.Traced);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldDepth"), d.Depth);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldNormals"), d.Normals);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldAtlas"), atlas);
             shader.SetBufferParam(cmd, Shader.PropertyToID("_BurpeWorldSurfaces"), surfaces);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeWorldEye"), d.Eye);
-            shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeWorldForward"), d.Forward);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeWorldSunDirection"), d.SunDirection);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeWorldSunColor"), d.SunColor);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeAmbientRight"), d.AmbientRight);
@@ -371,11 +578,26 @@ namespace ByKush.BURPE
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeAmbientDown"), d.AmbientDown);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeAmbientFront"), d.AmbientFront);
             shader.SetVectorParam(cmd, Shader.PropertyToID("_BurpeAmbientBack"), d.AmbientBack);
-            shader.SetFloatParam(cmd, Shader.PropertyToID("_BurpeWorldMinSmoothness"), d.MinimumSmoothness);
+            shader.SetFloatParam(cmd, Shader.PropertyToID("_BurpeWorldProjectionPixels"), d.ProjectionPixels);
             shader.SetMatrixParam(cmd, Shader.PropertyToID("_BurpeWorldInverseVP"), d.InverseVP);
+            shader.SetMatrixParam(cmd, Shader.PropertyToID("_BurpeWorldVP"), d.VP);
+            shader.SetMatrixParam(cmd, Shader.PropertyToID("_BurpeWorldView"), d.View);
             shader.SetFloatParam(cmd, Shader.PropertyToID("_BurpeWorldDistance"), d.Distance);
-            shader.SetIntParam(cmd, Shader.PropertyToID("_BurpeWorldOctNormals"), d.OctNormals ? 1 : 0);
-            shader.Dispatch(cmd, scratch, (uint)d.Width, (uint)d.Height, 1);
+            using (new ProfilingScope(cmd, TraversalSampler))
+                shader.Dispatch(cmd, scratch, dispatchArgs);
+        }
+
+        private static void ReleaseSkin(Mesh mesh)
+        {
+#if UNITY_EDITOR
+            // Renderer features can be recreated in OnValidate or while recording a graph.
+            if (!Application.isPlaying)
+            {
+                UnityEditor.EditorApplication.delayCall += () => CoreUtils.Destroy(mesh);
+                return;
+            }
+#endif
+            UnityEngine.Object.Destroy(mesh);
         }
 
         public void Dispose()
@@ -383,12 +605,18 @@ namespace ByKush.BURPE
             shader = null;
             surfaces?.Dispose();
             surfaces = null;
+            unresolved?.Dispose();
+            unresolved = null;
+            dispatchArgs?.Dispose();
+            dispatchArgs = null;
             scratch?.Dispose();
             scratch = null;
             CoreUtils.Destroy(atlas);
             atlas = null;
             adapter?.Dispose();
             adapter = null;
+            foreach (var skin in skins.Values) ReleaseSkin(skin.Baked);
+            skins.Clear();
             context?.Dispose();
             context = null;
         }

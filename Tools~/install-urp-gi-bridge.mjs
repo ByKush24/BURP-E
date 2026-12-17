@@ -266,27 +266,150 @@ function upgradeGBuffer(s) {
 ` + s.slice(index);
 }
 
+const spatialMarker = 'public static TextureHandle RecordReflectionDepth(';
+const v2Hashes = new Map([
+  [gbufferPath, '93BEFED9FD2AFB152EB8B737CE12320F33DC226BA7E377E00B078FD5BD2B0A1C'],
+  [lightingPath, 'C51CC91BCBA8581948D87D98135FC4B5CD532AF673AA423D27F64C5FF0860307'],
+  [outputPath, '0EF56D8953D33C111F6C9B0A9C765544543D325BF0F297A7E1AB2C6673049136'],
+]);
+
+function spatialGBuffer(s) {
+  s = patch(s, '        internal GBufferPass gbuffer;', `        internal GBufferPass gbuffer;
+
+        // Packed closest-depth chain from URP's own SSR mip generator.
+        private static MipGenerator reflectionMips;
+        private sealed class ReflectionDepthData
+        {
+            internal TextureHandle source;
+            internal Material material;
+            internal Vector4 size;
+        }
+
+        [UnityEngine.Scripting.Preserve]
+        public static TextureHandle RecordReflectionDepth(RenderGraph graph, TextureHandle source,
+            Material material, Vector4[] layout)
+        {
+            var desc = graph.GetTextureDesc(source);
+            var info = new PackedMipChainInfo();
+            info.Allocate();
+            info.ComputePackedMipChainInfo(new Vector2Int((desc.width + 1) / 2, (desc.height + 1) / 2), 0);
+            for (int i = 0; i < layout.Length; i++)
+            {
+                int mip = Mathf.Min(i, info.mipLevelCount - 1);
+                var offset = info.mipLevelOffsets[mip];
+                var size = info.mipLevelSizes[mip];
+                layout[i] = new Vector4(offset.x, offset.y, size.x, size.y);
+            }
+
+            var packed = new TextureDesc(info.textureSize.x, info.textureSize.y)
+            {
+                name = "BURP-E closest depth pyramid",
+                colorFormat = UnityEngine.Experimental.Rendering.GraphicsFormat.R32_SFloat,
+                enableRandomWrite = true
+            };
+            var target = graph.CreateTexture(packed);
+            using (var builder = graph.AddRasterRenderPass<ReflectionDepthData>("BURP-E depth base", out var data))
+            {
+                data.source = source;
+                data.material = material;
+                data.size = layout[0];
+                builder.UseTexture(source);
+                builder.SetRenderAttachment(target, 0, AccessFlags.Write);
+                builder.SetRenderFunc(static (ReflectionDepthData d, RasterGraphContext ctx) =>
+                {
+                    ctx.cmd.SetViewport(new Rect(0, 0, d.size.z, d.size.w));
+                    Blitter.BlitTexture(ctx.cmd, d.source, new Vector4(1, 1, 0, 0), d.material, 2);
+                });
+            }
+            reflectionMips ??= new MipGenerator();
+            reflectionMips.RenderMinDepthPyramid(graph, target, ref info);
+            return target;
+        }`);
+  s = patch(s, '            internal TextureHandle traced, depth;', '            internal TextureHandle traced, depth, normals;');
+  s = patch(s, '            data.depth = resources.cameraDepthTexture;', `            data.depth = resources.cameraDepthTexture;
+            data.normals = resources.gBuffer[2];
+            builder.UseTexture(data.normals, AccessFlags.Read);`);
+  return patch(s, '                ctx.cmd.SetGlobalTexture("_BurpeReflectionDepth", d.depth);', `                ctx.cmd.SetGlobalTexture("_BurpeReflectionDepth", d.depth);
+                ctx.cmd.SetGlobalTexture("_BurpeReflectionNormals", d.normals);`);
+}
+
+function spatialLighting(s) {
+  s = patch(s, 'TEXTURE2D_FLOAT(_BurpeReflectionDepth);', 'TEXTURE2D_FLOAT(_BurpeReflectionDepth);\nTEXTURE2D(_BurpeReflectionNormals);');
+  const start = s.indexOf('        uint reflectionWidth, reflectionHeight;');
+  const end = s.indexOf('\n        #endif\n    }\n\n    half3 color', start);
+  if (start < 0 || end < 0) throw new Error('Missing v2 reflection resolve.');
+  return s.slice(0, start) + `        uint reflectionWidth, reflectionHeight;
+        _BurpeReflectionTexture.GetDimensions(reflectionWidth, reflectionHeight);
+        float2 traceSize = float2(reflectionWidth, reflectionHeight);
+        float2 p = normalizedScreenSpaceUV * traceSize - 0.5;
+        int2 corner = int2(floor(p));
+        float2 f = frac(p);
+        float3 radiance = 0;
+        float validWeight = 0;
+        float totalWeight = 0;
+        float eyeDepth = abs(TransformWorldToView(positionWS).z);
+        float planeTolerance = max(0.006, eyeDepth * 0.003);
+        [unroll] for (int y = 0; y < 2; y++)
+        [unroll] for (int x = 0; x < 2; x++)
+        {
+            int2 coord = clamp(corner + int2(x,y), int2(0,0), int2(traceSize)-1);
+            float2 sampleUV = (float2(coord) + .5) / traceSize;
+            float rawDepth = SAMPLE_TEXTURE2D_LOD(_BurpeReflectionDepth, sampler_PointClamp, sampleUV, 0).r;
+            #if !UNITY_REVERSED_Z
+            rawDepth = lerp(UNITY_NEAR_CLIP_VALUE, 1.0, rawDepth);
+            #endif
+            float3 world = ComputeWorldSpacePosition(sampleUV, rawDepth, UNITY_MATRIX_I_VP);
+            float4 packed = SAMPLE_TEXTURE2D_LOD(_BurpeReflectionNormals, sampler_PointClamp, sampleUV, 0);
+            #if defined(_GBUFFER_NORMALS_OCT)
+            float3 n = UnpackNormalOctQuadEncode(Unpack888ToFloat2(packed.xyz) * 2 - 1);
+            #else
+            float3 n = SafeNormalize(packed.xyz);
+            #endif
+            float3 delta = world - positionWS;
+            float w = (x == 0 ? 1-f.x : f.x) * (y == 0 ? 1-f.y : f.y);
+            w *= smoothstep(0.75, 0.995, dot(n, normalWS));
+            w *= saturate(1 - abs(1 - packed.w - brdfData.perceptualRoughness) * 8);
+            w *= exp2(-abs(dot(delta, normalWS)) / planeTolerance);
+            w *= saturate(1 - abs(TransformWorldToViewDir(delta, false).z) / max(.06, eyeDepth * .075));
+            float4 tap = LOAD_TEXTURE2D(_BurpeReflectionTexture, coord);
+            radiance += tap.rgb * (w * tap.a);
+            validWeight += w * tap.a;
+            totalWeight += w;
+        }
+        if (validWeight > 0.0001 && !IsOnlyAOLightingFeatureEnabled())
+        {
+            half weight = _BurpeReflectionStrength * saturate(validWeight / max(.025, totalWeight));
+            burpeSpecularDelta = (half3(radiance / validWeight) - indirectSpecular) *
+                                EnvironmentBRDFSpecular(brdfData, fresnelTerm) * (occlusion * weight);
+            #if defined(_CLEARCOAT) || defined(_CLEARCOATMAP)
+            burpeSpecularDelta *= 1.0 - (kDielectricSpec.x + kDielectricSpec.a * fresnelTerm) * clearCoatMask;
+            #endif
+        }` + s.slice(end);
+}
+
 const digest = bytes => createHash('sha256').update(bytes).digest('hex').toUpperCase();
-function upgrade(source, destination, alreadyPatched) {
+function upgrade(source, destination, version) {
   const input = file => readFileSync(join(source, file), 'utf8').replace(/\r\n/g, '\n');
   const files = new Map([
-    [gbufferPath, upgradeGBuffer(alreadyPatched ? input(gbufferPath) : patchGBuffer(input(gbufferPath)))],
-    [lightingPath, upgradeLighting(alreadyPatched ? input(lightingPath) : patchLighting(input(lightingPath)))],
-    [outputPath, upgradeOutput(input(outputPath))],
+    [gbufferPath, spatialGBuffer(version === 2 ? input(gbufferPath) : upgradeGBuffer(version ? input(gbufferPath) : patchGBuffer(input(gbufferPath))))],
+    [lightingPath, spatialLighting(version === 2 ? input(lightingPath) : upgradeLighting(version ? input(lightingPath) : patchLighting(input(lightingPath))))],
+    [outputPath, version === 2 ? input(outputPath) : upgradeOutput(input(outputPath))],
   ]);
   for (const [file, contents] of files) writeFileSync(join(destination, file), contents);
 }
 
 if (existsSync(target)) {
   const gbuffer = readFileSync(join(target, gbufferPath), 'utf8');
-  if (gbuffer.includes(resolveMarker)) {
+  if (gbuffer.includes(spatialMarker)) {
     console.log('BURP-E URP rendering bridge is already installed.');
     process.exit(0);
   }
+  const version = gbuffer.includes(resolveMarker) ? 2 : 1;
+  const oldHashes = version === 2 ? v2Hashes : previousHashes;
   if (!gbuffer.includes(bridgeMarker) ||
-      ![...previousHashes].every(([file, hash]) => digest(readFileSync(join(target, file))) === hash))
+      ![...oldHashes].every(([file, hash]) => digest(readFileSync(join(target, file)).toString('utf8').replace(/\r\n/g, '\n')) === hash))
     throw new Error(`Existing embedded URP package at ${target}; refusing to overwrite unrecognized files.`);
-  upgrade(target, target, true);
+  upgrade(target, target, version);
   console.log('Upgraded the BURP-E URP bridge. Unity will recompile.');
   process.exit(0);
 }
@@ -304,6 +427,6 @@ if (!source) throw new Error('Open the project once with stock URP 17.6.0 (exact
 const staging = join(root, 'Temp', `BURP-E-URP-${Date.now()}`);
 mkdirSync(join(root, 'Temp'), { recursive: true });
 cpSync(source, staging, { recursive: true, errorOnExist: true, force: false });
-upgrade(source, staging, false);
+upgrade(source, staging, 0);
 renameSync(staging, target);
 console.log(`Installed the BURP-E bridge in ${target} (URP 17.6.0). Unity will recompile.`);

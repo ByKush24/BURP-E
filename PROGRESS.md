@@ -1,11 +1,9 @@
 # BURP-E progress
 
-Deferred+ gameplay now runs textured RSM GI, current-frame SSR and software triangle fallback on the same renderer. The [setup steps](README.md#enable-burp-e) apply to the regular gameplay camera.
+Deferred+ runs textured RSM GI and SSR-first hybrid reflections in TestGrnds. The reflection update adds roughness-directed rays, hierarchical screen traversal, mip-filtered radiance and surface-aware spatial reconstruction. Compact BVH queries include budgeted skinned meshes and support lit cutouts.
 
-- GI captures opaque Lit and OpenPBR across loaded scenes, adds sampled realtime directional/point/spot bounce and emission, and preserves native ambient by default. Unsupported contributors are skipped individually. Secondary visibility and depth-aware reconstruction remain bounded.
-- Reflections use current-frame opaque HDR color, depth and material normals. SSR hits skip Unity's software BVH entirely. Software hits use geometry UVs and approximate lighting. Native URP shades the final specular difference and owns the environment on misses.
-- Unity 6000.6.2f1 / URP 17.6.0, DX12, RTX 3060 Laptop. The isolated RSM regression passed. The textured TestGrnds FPS_PhysicalReactions scene rendered in Play Mode with all three paths, an enabled/disabled comparison and a route capture.
-- Native 1080p Editor GPU markers totaled about 5.56 ms on the sampled gameplay frames. The software fallback was 2.94 ms and the diffuse gather 1.89 ms. Tracked GI textures used 3.72 MiB. The 2.5 ms target remains open.
-- First-layer GI leakage, skinned/terrain capture, world cutout intersections and accurate rough off-screen lighting remain open. Standalone, Deferred (non-plus), AMD and Vulkan are unqualified.
+- Unity 6000.6.2f1 / URP 17.6.0, DX12, RTX 3060 Laptop. C# and shaders compiled. The isolated RSM regression and FPS_PhysicalReactions Play Mode smoke ran. The gold sphere broadened between roughness 0.025 and 0.570. At default budgets, the route capture included SSR, rigid world and 79,245 skinned-hit display pixels.
+- At native 1080p, measured GPU passes averaged 3.54 ms total. SSR took 0.15 ms and the world pass 2.26 ms, including 1.39 ms for BVH builds. These are Editor GPU markers. The provisional 2.5 ms target remains open.
+- Off-screen hit lighting is approximate. Fine detail on rough curved surfaces can still show sampling noise. Skin rebuild budgets limit coverage. Deployment and non-reference backends remain unqualified.
 
-Next, measure standalone A/B and improve visibility/roughness where gameplay captures show errors. See [Session 0010](logs/0010-2026-12-17-gameplay-rendering.md) and [historical sessions](logs/).
+See [Session 0011](logs/0011-2026-12-17-reflection-roughness.md) for measurements and [README](README.md#enable-burp-e) for setup.

@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Packing.hlsl"
-#include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/TraceRayAndQueryHit.hlsl"
+#include "BurpeReflectionCommon.hlsl"
+
+#define UNIFIED_RT_PAYLOAD UnifiedRT::Hit
+#define UNIFIED_RT_RAYGEN_FUNC RayGenExecute
+#define UNIFIED_RT_CLOSESTHIT_FUNC ClosestHitExecute
+#define UNIFIED_RT_ANYHIT_FUNC AnyHitExecute
+#include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/TraceRay.hlsl"
 #include "Packages/com.unity.render-pipelines.core/Runtime/UnifiedRayTracing/FetchGeometry.hlsl"
 
 UNIFIED_RT_DECLARE_ACCEL_STRUCT(_BurpeWorldScene);
 
 RWTexture2D<float4> _BurpeWorldResult;
+StructuredBuffer<uint> _BurpeUnresolved;
 Texture2D<float> _BurpeWorldDepth;
-Texture2D<float4> _BurpeWorldNormals;
+Texture2D<float4> _BurpeWorldNormals, _BurpeWorldDirections, _BurpeWorldSource, _BurpeWorldMips;
 Texture2DArray<float4> _BurpeWorldAtlas;
-float4 _BurpeWorldEye, _BurpeWorldForward, _BurpeWorldSunDirection, _BurpeWorldSunColor;
+float4 _BurpeWorldEye, _BurpeWorldSunDirection, _BurpeWorldSunColor;
 float4 _BurpeAmbientRight, _BurpeAmbientLeft, _BurpeAmbientUp, _BurpeAmbientDown, _BurpeAmbientFront, _BurpeAmbientBack;
-float4x4 _BurpeWorldInverseVP;
-float _BurpeWorldDistance, _BurpeWorldMinSmoothness;
-int _BurpeWorldOctNormals;
+float4x4 _BurpeWorldInverseVP, _BurpeWorldVP, _BurpeWorldView;
+float _BurpeWorldDistance, _BurpeWorldProjectionPixels;
 
 struct Surface
 {
@@ -22,56 +28,122 @@ struct Surface
 };
 StructuredBuffer<Surface> _BurpeWorldSurfaces;
 
-void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
+void ClosestHitExecute(UnifiedRT::HitContext context, inout UnifiedRT::Hit hit)
 {
-    uint2 pixel = dispatchInfo.dispatchThreadID.xy;
-    // Positive means SSR already owns the query. Zero means no reflection is needed.
-    if (_BurpeWorldResult[pixel].a >= 0) return;
+    hit.instanceID = context.InstanceID();
+    hit.primitiveIndex = context.PrimitiveIndex();
+    hit.uvBarycentrics = context.UvBarycentrics();
+    hit.hitDistance = context.RayTCurrent();
+    hit.isFrontFace = context.IsFrontFace();
+}
 
-    float2 uv = (float2(pixel) + .5) / dispatchInfo.dispatchDimensionsInThreads.xy;
-    uint width, height;
-    _BurpeWorldDepth.GetDimensions(width, height);
-    uint2 fullPixel = min(uint2(uv * float2(width,height)), uint2(width-1,height-1));
-    float4 packed = _BurpeWorldNormals.Load(int3(fullPixel, 0));
-    if (packed.a < _BurpeWorldMinSmoothness) return;
-    float depth = _BurpeWorldDepth.Load(int3(fullPixel, 0));
+uint AnyHitExecute(UnifiedRT::HitContext context, inout UnifiedRT::Hit hit)
+{
+    UnifiedRT::InstanceData instance = UnifiedRT::GetInstance(context.InstanceID());
+    Surface surface = _BurpeWorldSurfaces[instance.userMaterialID & 0x7fffffffu];
+    float alpha = surface.tint.a;
+    if (surface.maps.x >= 0)
+    {
+        float2 uv = UnifiedRT::FetchHitGeomAttributes(instance.geometryIndex, context.PrimitiveIndex(),
+            context.UvBarycentrics(), UnifiedRT::kGeomAttribTexCoord0).uv0;
+        alpha *= _BurpeWorldAtlas.SampleLevel(sampler_LinearRepeat,
+            float3(uv * surface.baseST.xy + surface.baseST.zw, surface.maps.x), 0).a;
+    }
+    return alpha < surface.maps.z ? UnifiedRT::kIgnoreHit : UnifiedRT::kAcceptHit;
+}
+
+float3 BurpeWorldPosition(float2 uv, float depth)
+{
     #if !UNITY_REVERSED_Z
         depth = lerp(UNITY_NEAR_CLIP_VALUE, 1.0, depth);
     #endif
-    float3 position = ComputeWorldSpacePosition(uv, depth, _BurpeWorldInverseVP);
-    float3 normal = SafeNormalize(_BurpeWorldOctNormals != 0
-        ? UnpackNormalOctQuadEncode(Unpack888ToFloat2(packed.rgb) * 2 - 1) : packed.rgb);
-    float3 incoming = _BurpeWorldEye.w > .5
-        ? _BurpeWorldForward.xyz : SafeNormalize(position - _BurpeWorldEye.xyz);
+    return ComputeWorldSpacePosition(uv, depth, _BurpeWorldInverseVP);
+}
+
+// If the BVH hit is visible at that exact depth, use the same lighting and
+// cone-filtered opaque radiance as the screen path.
+bool VisibleRadiance(float3 hitPosition, float roughness, float travel, out float3 radiance)
+{
+    radiance = 0;
+    float4 clip = mul(_BurpeWorldVP,float4(hitPosition,1));
+    if (clip.w <= 0) return false;
+    float2 uv = clip.xy / clip.w * .5 + .5;
+    #if UNITY_UV_STARTS_AT_TOP
+        uv.y = 1 - uv.y;
+    #endif
+    if (any(uv <= 0) || any(uv >= 1)) return false;
+    float depth = _BurpeWorldDepth.SampleLevel(sampler_PointClamp,uv,0);
+    float eye = abs(mul(_BurpeWorldView,float4(hitPosition,1)).z);
+    float3 visible = BurpeWorldPosition(uv,depth);
+    if (distance(hitPosition,visible) > max(.02,eye*.004)) return false;
+
+    float footprint = BurpeRadianceFootprint(roughness,travel,_BurpeWorldProjectionPixels,
+        _BurpeWorldEye.w > .5 ? 1 : eye);
+    float3 full = _BurpeWorldSource.SampleLevel(sampler_LinearClamp,uv,0).rgb;
+    float3 filtered = _BurpeWorldMips.SampleLevel(sampler_TrilinearClamp,uv,clamp(log2(footprint*.5),0,6)).rgb;
+    radiance = lerp(full,filtered,smoothstep(1,3,footprint));
+    return true;
+}
+
+void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
+{
+    uint width, height;
+    _BurpeWorldResult.GetDimensions(width,height);
+    uint index = _BurpeUnresolved[dispatchInfo.dispatchThreadID.x];
+    uint2 pixel = uint2(index % width,index / width);
+    if (_BurpeWorldResult[pixel].a >= 0) return;
+
+    uint depthWidth, depthHeight;
+    _BurpeWorldDepth.GetDimensions(depthWidth,depthHeight);
+    float2 uv = BurpeDepthTexelUV((float2(pixel)+.5)/float2(width,height),uint2(depthWidth,depthHeight));
+    float depth = _BurpeWorldDepth.SampleLevel(sampler_PointClamp,uv,0);
+    float roughness = 1 - _BurpeWorldNormals.SampleLevel(sampler_PointClamp,uv,0).a;
+    float3 position = BurpeWorldPosition(uv,depth);
+    float4 direction = _BurpeWorldDirections.Load(int3(pixel,0));
+    float3 rayDirection = UnpackNormalOctQuadEncode(direction.xy);
+    float3 geometric = UnpackNormalOctQuadEncode(direction.zw);
 
     UnifiedRT::Ray ray;
-    ray.origin = position + normal * max(.015, distance(position, _BurpeWorldEye.xyz) * .001);
-    ray.direction = reflect(incoming, normal);
-    ray.tMin = .025;
+    ray.origin = position + geometric * BurpeReflectionBias(position,_BurpeWorldEye.xyz);
+    ray.direction = rayDirection;
+    ray.tMin = .006;
     ray.tMax = _BurpeWorldDistance;
     UnifiedRT::RayTracingAccelStruct scene = UNIFIED_RT_GET_ACCEL_STRUCT(_BurpeWorldScene);
-    UnifiedRT::Hit hit = UnifiedRT::TraceRayClosestHit(dispatchInfo, scene, 1, ray, 0);
+    UnifiedRT::Hit hit = UnifiedRT::Hit::Invalid();
+    UnifiedRT::TraceRay(dispatchInfo, scene, 1, ray, 0, hit);
     if (!hit.IsValid()) return;
 
     UnifiedRT::InstanceData instance = UnifiedRT::GetInstance(hit.instanceID);
+    float route = (instance.userMaterialID & 0x80000000u) != 0 ? 2 : 1;
+    float3 hitPosition = ray.origin + ray.direction * hit.hitDistance;
+    float3 radiance;
+    if (VisibleRadiance(hitPosition,roughness,hit.hitDistance,radiance))
+    {
+        _BurpeWorldResult[pixel] = float4(radiance,route + .99);
+        return;
+    }
+
     UnifiedRT::HitGeomAttributes geometry = UnifiedRT::FetchHitGeomAttributes(hit,
-        UnifiedRT::kGeomAttribNormal | UnifiedRT::kGeomAttribTexCoord0);
+        UnifiedRT::kGeomAttribNormal | UnifiedRT::kGeomAttribTexCoord0 | UnifiedRT::kGeomAttribFaceNormal);
     float3 hitNormal = SafeNormalize(mul((float3x3)instance.localToWorldNormals, geometry.normal));
+    if (dot(hitNormal,hitNormal) < .5)
+        hitNormal = SafeNormalize(mul((float3x3)instance.localToWorldNormals,geometry.faceNormal));
     if (dot(hitNormal, -ray.direction) < 0) hitNormal = -hitNormal;
-    Surface surface = _BurpeWorldSurfaces[instance.userMaterialID];
+    Surface surface = _BurpeWorldSurfaces[instance.userMaterialID & 0x7fffffffu];
     float3 albedo = surface.tint.rgb;
     float3 emission = surface.emission.rgb;
+    float lod = clamp(log2(max(1,roughness*roughness*hit.hitDistance*8)),0,6);
     if (surface.maps.x >= 0)
         albedo *= _BurpeWorldAtlas.SampleLevel(sampler_LinearRepeat,
-            float3(geometry.uv0 * surface.baseST.xy + surface.baseST.zw, surface.maps.x), 0).rgb;
+            float3(geometry.uv0 * surface.baseST.xy + surface.baseST.zw, surface.maps.x), lod).rgb;
     if (surface.maps.y >= 0)
         emission *= _BurpeWorldAtlas.SampleLevel(sampler_LinearRepeat,
-            float3(geometry.uv0 * surface.emissionST.xy + surface.emissionST.zw, surface.maps.y), 0).rgb;
+            float3(geometry.uv0 * surface.emissionST.xy + surface.emissionST.zw, surface.maps.y), lod).rgb;
     float3 n2 = hitNormal * hitNormal;
     float3 ambient = n2.x * (hitNormal.x >= 0 ? _BurpeAmbientRight.rgb : _BurpeAmbientLeft.rgb) +
                      n2.y * (hitNormal.y >= 0 ? _BurpeAmbientUp.rgb : _BurpeAmbientDown.rgb) +
                      n2.z * (hitNormal.z >= 0 ? _BurpeAmbientFront.rgb : _BurpeAmbientBack.rgb);
-    float3 radiance = emission + albedo * (max(ambient, 0) +
+    radiance = emission + albedo * (max(ambient, 0) +
         _BurpeWorldSunColor.rgb * saturate(dot(hitNormal, _BurpeWorldSunDirection.xyz)) / PI);
-    _BurpeWorldResult[pixel] = float4(radiance, 2);
+    _BurpeWorldResult[pixel] = float4(radiance, route + .85);
 }

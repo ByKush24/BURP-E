@@ -119,11 +119,13 @@ namespace ByKush.BURPE
         }
 
         internal void GetReflectionSurface(out Vector4 tint, out Vector4 emission,
-            out TextureSlot baseMap, out TextureSlot emissionMap)
+            out TextureSlot baseMap, out TextureSlot emissionMap, out float cutoff)
         {
             bool lit = Kind == Model.UrpLit;
             bool emits = !lit || Keyword("_EMISSION");
             tint = ((Color)Colors[0]).linear * (1f - Mathf.Clamp01(Scalar("_Metallic")));
+            tint.w = Colors[0].w;
+            cutoff = AlphaClip ? Scalar("_Cutoff", .5f) : -1;
             emission = emits ? Colors[2] : Vector4.zero;
             baseMap = lit || ScalarEnabled("_BaseActive") ? Textures[0] : default;
             emissionMap = emits && (lit || ScalarEnabled("_EmissionActive"))

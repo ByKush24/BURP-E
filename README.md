@@ -8,10 +8,10 @@ A modular, real-time desktop rendering extension for Unity URP, built around spa
 
 1. Open the project once with Unity 6000.6.2f1 and URP 17.6.0. Close Unity and run `node Tools~/install-urp-gi-bridge.mjs "<Unity-project-directory>"` from the BURP-E checkout. This installs or upgrades the pinned URP bridge.
 2. Add **BURP-E Diffuse GI** and **BURP-E Reflections** to your Deferred+ renderer. Assign `BurpeWorldIndirect.shader` to GI. Assign `BurpeReflections.shader` and the **ComputeShader** sub-asset of `BurpeWorldTrace.urtshader` to reflections.
-3. Choose the renderer on the gameplay camera. Both features have independent controls for intensity and distance. GI also controls quality, the local light budget and whether native ambient stays in place. Reflections control screen steps, trace resolution and whether unresolved queries use the software BVH.
+3. Choose the renderer on the gameplay camera. Both features have independent controls for intensity and distance. GI also controls quality, the local light budget and whether native ambient stays in place. Reflections control screen steps, trace resolution, maximum roughness, world distance and software BVH coverage. Skinned triangle and submesh budgets bound current-pose rebuilds.
 4. For standalone software BVH tracing, add `INCLUDE_UNIFIED_RAYTRACING_COMPUTE_BACKEND` to the target's Unity scripting defines.
 
-**Show Reflection Routes** displays green for SSR, orange for world hits and blue for unresolved pixels that keep native environment lighting. Black pixels do not request a reflection.
+**Show Reflection Routes** displays green for SSR, orange for rigid world hits, magenta for skinned world hits and blue for unresolved or spatially skipped queries. Black pixels are ineligible.
 
 ## Project documents
 
