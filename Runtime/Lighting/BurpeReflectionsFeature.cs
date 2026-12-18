@@ -28,8 +28,8 @@ namespace ByKush.BURPE
         [SerializeField] private bool traceSkinnedMeshes = true;
         [SerializeField, Min(0), Tooltip("Triangle budget for current-pose software BVH rebuilds. Zero is unlimited.")]
         private int skinnedTriangleBudget = 0;
-        [SerializeField, Min(0), Tooltip("Maximum number of deformed submeshes in the software BVH. Zero is unlimited.")]
-        private int skinnedSubmeshBudget = 0;
+        [SerializeField, Min(0), Tooltip("Deformed submeshes to refresh per frame. Zero is unlimited.")]
+        private int skinnedSubmeshBudget = 2;
 
         internal static readonly ProfilingSampler ScreenSampler = new("BURP-E SSR");
         internal static readonly ProfilingSampler PrepareSampler = new("BURP-E reflection preparation");
@@ -243,6 +243,18 @@ namespace ByKush.BURPE
                 else
                 {
                     var filtered = Reconstruct(graph, feature.material, traced, resources.cameraDepthTexture, gb[2]);
+                    // The native redraw adds a signed specular delta. Unsigned HDR
+                    // targets can clamp negative source values before blending.
+                    var hdr = graph.GetTextureDesc(source);
+                    if (hdr.colorFormat != GraphicsFormat.R16G16B16A16_SFloat &&
+                        hdr.colorFormat != GraphicsFormat.R32G32B32A32_SFloat)
+                    {
+                        hdr.name = "BURP-E signed environment resolve";
+                        hdr.colorFormat = GraphicsFormat.R16G16B16A16_SFloat;
+                        var signedColor = graph.CreateTexture(hdr);
+                        graph.AddBlitPass(source, signedColor, Vector2.one, Vector2.zero, passName:"BURP-E signed color copy");
+                        resources.cameraColor = signedColor;
+                    }
                     Resolve(graph, frame, filtered, feature.intensity);
                 }
             }

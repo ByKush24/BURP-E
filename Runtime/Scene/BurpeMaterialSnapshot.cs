@@ -145,7 +145,7 @@ namespace ByKush.BURPE
                 lit ? 0 : Scalar(packed ? "_PackedMetal" : "_MetalnessChannel"),
                 packed ? Scalar("_PackedMetalInvert") : 0, specular ? 1 : 0));
             block.SetVector("_BurpeSurfaceFlags", new Vector4(1, supported && AlphaClip ? Scalar("_Cutoff") : -1,
-                Scalar("_BumpScale",1f), 0));
+                Scalar("_BumpScale",1f), Scalar("_Cull",2f)));
             BindMap(block, "_BurpeBaseMap", "_BaseMap", supported && (lit || ScalarEnabled("_BaseActive") || AlphaClip));
             BindMap(block, "_BurpeMetalMap", packed ? "_PackedMap" : specular ? "_SpecGlossMap" : "_MetallicGlossMap",
                 supported && (lit ? Keyword("_METALLICSPECGLOSSMAP") : ScalarEnabled("_MetalActive")));

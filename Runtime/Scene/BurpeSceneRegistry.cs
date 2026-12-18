@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 namespace ByKush.BURPE
 {
     // Pull-based correctness reference. Refresh discovers live Unity objects at the
-    // call site, independent of camera visibility. Not wired into any render loop.
+    // call site, independent of camera visibility. Gameplay shares one refresh per frame.
     // Full discovery cost is deliberately measurable; do not call per camera.
     public sealed class BurpeSceneRegistry
     {
@@ -23,11 +23,79 @@ namespace ByKush.BURPE
             public DirtyChange(ulong id,ChangeKind kind,bool light,bool global,Bounds? oldBounds,Bounds? newBounds)
             {Id=id;Kind=kind;IsLight=light;Global=global;OldBounds=oldBounds;NewBounds=newBounds;}
         }
+        internal sealed class Skin
+        {
+            internal uint Version;
+            internal readonly Mesh Source, Baked;
+            private readonly Transform[] bones;
+            private readonly Matrix4x4[] pose;
+            private readonly float[] shapes;
+            private readonly Matrix4x4[] currentPose;
+            private readonly float[] currentShapes;
+            private bool baked;
+
+            internal Skin(SkinnedMeshRenderer renderer)
+            {
+                Source = renderer.sharedMesh;
+                Baked = new Mesh { name = "BURP-E posed geometry", hideFlags = HideFlags.HideAndDontSave };
+                Baked.MarkDynamic();
+                bones = renderer.bones;
+                pose = new Matrix4x4[bones.Length];
+                currentPose = new Matrix4x4[bones.Length];
+                shapes = new float[Source.blendShapeCount];
+                currentShapes = new float[shapes.Length];
+            }
+
+            internal void UpdatePose(SkinnedMeshRenderer renderer)
+            {
+                bool changed = !baked;
+                var worldToLocal = renderer.transform.worldToLocalMatrix;
+                for (int i = 0; i < bones.Length; i++)
+                {
+                    var matrix = bones[i] ? worldToLocal * bones[i].localToWorldMatrix : Matrix4x4.zero;
+                    currentPose[i] = matrix;
+                    // Compare against the mesh in the BVH so subpixel changes accumulate.
+                    if (!changed && PoseChanged(pose[i], matrix))
+                        changed = true;
+                }
+                for (int i = 0; i < shapes.Length; i++)
+                {
+                    float weight = renderer.GetBlendShapeWeight(i);
+                    if (Mathf.Abs(weight - shapes[i]) > .05f) changed = true;
+                    currentShapes[i] = weight;
+                }
+                if (changed)
+                {
+                    Array.Copy(currentPose, pose, pose.Length);
+                    Array.Copy(currentShapes, shapes, shapes.Length);
+                    // Request local vertices with renderer scale factored out.
+                    // Both DrawMesh and the BVH apply the full local-to-world matrix.
+                    renderer.BakeMesh(Baked, true);
+                    Version++;
+                    baked = true;
+                }
+            }
+
+            private static bool PoseChanged(Matrix4x4 previous, Matrix4x4 current)
+            {
+                const float positionEpsilon = .001f;
+                const float basisEpsilon = .002f;
+                if ((previous.GetColumn(3) - current.GetColumn(3)).sqrMagnitude > positionEpsilon * positionEpsilon)
+                    return true;
+                for (int axis = 0; axis < 3; axis++)
+                    if ((previous.GetColumn(axis) - current.GetColumn(axis)).sqrMagnitude > basisEpsilon * basisEpsilon)
+                        return true;
+                return false;
+            }
+        }
+
         public sealed class Geometry
         {
             public ulong Id{get;internal set;}
             public Component Source{get;internal set;}
             public Mesh Mesh{get;internal set;}
+            internal int FirstSubmesh;
+            internal bool Batched;
             public BurpeMeshLayout Layout{get;internal set;}
             public Bounds Bounds{get;internal set;}
             public Matrix4x4 LocalToWorld{get;internal set;}
@@ -37,6 +105,29 @@ namespace ByKush.BURPE
             public ShadowCastingMode ShadowMode{get;internal set;}
             public bool ReceiveShadows{get;internal set;}
             public BurpeMaterialSnapshot[] Materials{get;internal set;}
+            internal Skin Pose;
+            private int poseFrame = -1;
+            internal Mesh PosedMesh()
+            {
+                if (Source is not SkinnedMeshRenderer renderer) return Mesh;
+                if (Pose == null || !Pose.Baked || Pose.Source != Mesh)
+                {
+                    ReleasePose();
+                    Pose = new Skin(renderer);
+                    poseFrame = -1;
+                }
+                if (poseFrame != Time.frameCount)
+                {
+                    Pose.UpdatePose(renderer);
+                    poseFrame = Time.frameCount;
+                }
+                return Pose.Baked;
+            }
+            internal void ReleasePose()
+            {
+                if (Pose != null && Pose.Baked) CoreUtils.Destroy(Pose.Baked);
+                Pose = null;
+            }
             internal bool Seen;
         }
         public sealed class LightRecord
@@ -90,6 +181,14 @@ namespace ByKush.BURPE
             return Gameplay;
         }
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetGameplay()
+        {
+            foreach (var entry in Gameplay.geometry.Values) entry.ReleasePose();
+            Gameplay.geometry.Clear();
+            gameplayFrame = -1;
+        }
+
         public ulong Revision{get;private set;}
         public IReadOnlyDictionary<Component,Geometry> Geometries=>geometry;
         public IReadOnlyDictionary<Light,LightRecord> Lights=>lights;
@@ -128,7 +227,7 @@ namespace ByKush.BURPE
             }
             deadGeometry.Clear();
             foreach(var kv in geometry)if(!kv.Value.Seen){deadGeometry.Add(kv.Key);changes.Add(new DirtyChange(kv.Value.Id,ChangeKind.Removed,false,false,kv.Value.Bounds,null));}
-            foreach(var key in deadGeometry)geometry.Remove(key);
+            foreach(var key in deadGeometry){geometry[key].ReleasePose();geometry.Remove(key);}
             deadLights.Clear();
             foreach(var kv in lights)if(!kv.Value.Seen){deadLights.Add(kv.Key);changes.Add(new DirtyChange(kv.Value.Id,ChangeKind.Removed,true,kv.Value.Global,kv.Value.Bounds,null));}
             foreach(var key in deadLights)lights.Remove(key);
@@ -179,14 +278,23 @@ namespace ByKush.BURPE
         {
             bool exists=geometry.TryGetValue(source,out var item);
             if(!exists){item=new Geometry{Id=nextId++,Source=source};geometry.Add(source,item);}
-            bool altered=!exists||item.Mesh!=mesh||!item.Bounds.Equals(bounds)||!item.LocalToWorld.Equals(matrix)||
+            bool batched = source is MeshRenderer mr && mr.isPartOfStaticBatch;
+            int first = batched ? ((MeshRenderer)source).subMeshStartIndex : 0;
+            bool altered=!exists||item.FirstSubmesh!=first||item.Batched!=batched||item.Mesh!=mesh||!item.Bounds.Equals(bounds)||!item.LocalToWorld.Equals(matrix)||
                 item.State!=state||item.RenderingLayers!=renderingLayers||item.Layer!=layer||item.ShadowMode!=shadowMode||
                 item.ReceiveShadows!=receiveShadows||(mesh&&explicitlyDirtyMeshes.Contains(mesh))||
                 (layout==null?item.Layout!=null:!layout.SameLayout(item.Layout))||!SameMaterials(item.Materials,slots);
             // Unqualified deforming/override geometry is not a valid persistent cache.
             // Mark it dirty each refresh until a dedicated capture path exists.
             if(inspectRawMeshes&&(state==GeometryState.Skinned||state==GeometryState.PropertyBlock||state==GeometryState.Terrain))altered=true;
+            if(!inspectRawMeshes && item.Pose != null && mesh && state == GeometryState.Skinned && item.Mesh == mesh)
+            {
+                uint version = item.Pose.Version;
+                item.PosedMesh();
+                altered |= version != item.Pose.Version;
+            }
             if(altered)changes.Add(new DirtyChange(item.Id,exists?ChangeKind.Changed:ChangeKind.Added,false,false,exists?item.Bounds:(Bounds?)null,bounds));
+            item.FirstSubmesh=first;item.Batched=batched;
             item.Seen=true;item.Mesh=mesh;item.Layout=layout;item.Bounds=bounds;item.LocalToWorld=matrix;item.State=state;
             item.RenderingLayers=renderingLayers;item.Layer=layer;item.ShadowMode=shadowMode;item.ReceiveShadows=receiveShadows;item.Materials=slots;
         }

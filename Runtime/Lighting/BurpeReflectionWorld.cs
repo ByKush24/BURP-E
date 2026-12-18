@@ -31,8 +31,7 @@ namespace ByKush.BURPE
         private GraphicsBuffer scratch, surfaces, unresolved, dispatchArgs;
         private ComputeShader compactShader;
         private int compactKernel;
-        private readonly List<Skin> staleSkins = new();
-        private readonly Dictionary<ulong, Skin> skins = new();
+        private readonly HashSet<ulong> refreshSkins = new();
         private int skinnedCount, cutoutCount, skinTriangles, skinCandidatesCount;
         private bool previousSkinSetting;
         private int previousSkinBudget, previousSubmeshBudget;
@@ -57,6 +56,10 @@ namespace ByKush.BURPE
         private readonly HashSet<int> textureCopies = new();
         private readonly Dictionary<Renderer, bool> lodMembership = new();
         private readonly List<BurpeSceneRegistry.Geometry> skinCandidates = new();
+        // Static batching stores multiple renderers in a single mesh. Submit it
+        // once and map each material slot to its actual range in the combined mesh.
+        private readonly Dictionary<(Mesh, Matrix4x4, uint), BurpeSceneRegistry.Geometry> batches = new();
+        private readonly List<BurpeSceneRegistry.Geometry> contributors = new();
         private readonly HashSet<ulong> selectedSkins = new();
         private ulong sceneRevision = ulong.MaxValue;
         private int lastCameraMask;
@@ -80,70 +83,8 @@ namespace ByKush.BURPE
             internal uint[] Mask;
             internal bool[] Opaque;
             internal ulong Frame;
-        }
-
-        private sealed class Skin
-        {
-            internal readonly ulong Id;
-            internal readonly Mesh Source, Baked;
-            private readonly Transform[] bones;
-            private readonly Matrix4x4[] pose;
-            private readonly float[] shapes;
-            private readonly Matrix4x4[] currentPose;
-            private readonly float[] currentShapes;
-            private bool baked;
-
-            internal Skin(ulong id, SkinnedMeshRenderer renderer)
-            {
-                Id = id;
-                Source = renderer.sharedMesh;
-                Baked = new Mesh { name = "BURP-E software BVH skin", hideFlags = HideFlags.HideAndDontSave };
-                Baked.MarkDynamic();
-                bones = renderer.bones;
-                pose = new Matrix4x4[bones.Length];
-                currentPose = new Matrix4x4[bones.Length];
-                shapes = new float[Source.blendShapeCount];
-                currentShapes = new float[shapes.Length];
-            }
-
-            internal bool HasPoseChanged(SkinnedMeshRenderer renderer)
-            {
-                bool changed = !baked;
-                var worldToLocal = renderer.transform.worldToLocalMatrix;
-                for (int i = 0; i < bones.Length; i++)
-                {
-                    var matrix = bones[i] ? worldToLocal * bones[i].localToWorldMatrix : Matrix4x4.zero;
-                    currentPose[i] = matrix;
-                    // Compare against the mesh in the BVH so subpixel changes accumulate.
-                    if (!changed && PoseChanged(pose[i], matrix))
-                        changed = true;
-                }
-                for (int i = 0; i < shapes.Length; i++)
-                {
-                    float weight = renderer.GetBlendShapeWeight(i);
-                    if (Mathf.Abs(weight - shapes[i]) > .05f) changed = true;
-                    currentShapes[i] = weight;
-                }
-                if (changed)
-                {
-                    Array.Copy(currentPose, pose, pose.Length);
-                    Array.Copy(currentShapes, shapes, shapes.Length);
-                    baked = true;
-                }
-                return changed;
-            }
-
-            private static bool PoseChanged(Matrix4x4 previous, Matrix4x4 current)
-            {
-                const float positionEpsilon = .001f;
-                const float basisEpsilon = .002f;
-                if ((previous.GetColumn(3) - current.GetColumn(3)).sqrMagnitude > positionEpsilon * positionEpsilon)
-                    return true;
-                for (int axis = 0; axis < 3; axis++)
-                    if ((previous.GetColumn(axis) - current.GetColumn(axis)).sqrMagnitude > basisEpsilon * basisEpsilon)
-                        return true;
-                return false;
-            }
+            internal uint PoseVersion;
+            internal int LastBake;
         }
 
         private sealed class WorldData
@@ -283,7 +224,7 @@ namespace ByKush.BURPE
                 builder.AllowPassCulling(false);
                 builder.SetRenderFunc(static (WorldData d, UnsafeGraphContext ctx) =>
                     d.Owner.Dispatch(d, CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd)));
-                Status = $"Software BVH on {instances.Count} renderers ({skinnedCount}/{skinCandidatesCount} skinned, {skinTriangles} deformed triangles, {cutoutCount} cutout submeshes).";
+                Status = $"Software BVH on {instances.Count} mesh instances ({skinnedCount}/{skinCandidatesCount} skinned, {skinTriangles} deformed triangles, {cutoutCount} cutout submeshes).";
             }
             catch (Exception error)
             {
@@ -309,10 +250,11 @@ namespace ByKush.BURPE
             SelectSkins(traceSkinned, skinBudget, submeshBudget, cameraPosition);
             ulong frame = registry.Revision + 1;
             skinnedCount = cutoutCount = 0;
-            staleSkins.Clear();
             // The camera mask can change without changing the registry revision.
             foreach (var instance in instances.Values) instance.Frame = 0;
 
+            contributors.Clear();
+            batches.Clear();
             foreach (var geometry in registry.Geometries.Values)
             {
                 if (geometry.Source is not Renderer renderer || !geometry.Mesh ||
@@ -320,6 +262,29 @@ namespace ByKush.BURPE
                     (cameraMask.value & (1 << geometry.Layer)) == 0 ||
                     (lodMembership.TryGetValue(renderer, out bool highest) && !highest) ||
                     geometry.ShadowMode == ShadowCastingMode.ShadowsOnly) continue;
+                if (!geometry.Batched)
+                {
+                    contributors.Add(geometry);
+                    continue;
+                }
+                var key = (geometry.Mesh, geometry.LocalToWorld, geometry.RenderingLayers);
+                if (!batches.TryGetValue(key, out var batch))
+                {
+                    batch = new BurpeSceneRegistry.Geometry
+                    {
+                        Id = geometry.Id, Source = renderer, Mesh = geometry.Mesh,
+                        LocalToWorld = geometry.LocalToWorld, RenderingLayers = geometry.RenderingLayers,
+                        Materials = new BurpeMaterialSnapshot[geometry.Mesh.subMeshCount]
+                    };
+                    batches.Add(key,batch);
+                    contributors.Add(batch);
+                }
+                int slots = Mathf.Min(geometry.Materials.Length,batch.Materials.Length - geometry.FirstSubmesh);
+                if (slots > 0) Array.Copy(geometry.Materials,0,batch.Materials,geometry.FirstSubmesh,slots);
+            }
+            foreach (var geometry in contributors)
+            {
+                var renderer = (Renderer)geometry.Source;
                 var mesh = geometry.Mesh;
                 int count = mesh.subMeshCount;
                 if (count == 0 || !mesh.HasVertexAttribute(VertexAttribute.Position)) continue;
@@ -348,16 +313,11 @@ namespace ByKush.BURPE
                 if (renderer is MeshRenderer && mesh.GetVertexAttributeFormat(VertexAttribute.Position) != VertexAttributeFormat.Float32)
                     continue;
 
-                bool poseChanged = false;
-                if (renderer is SkinnedMeshRenderer skinned)
+                uint poseVersion = 0;
+                if (renderer is SkinnedMeshRenderer)
                 {
-                    if (!skins.TryGetValue(geometry.Id, out var skin) || skin.Source != mesh)
-                    {
-                        if (skin != null) staleSkins.Add(skin);
-                        skins[geometry.Id] = skin = new Skin(geometry.Id, skinned);
-                    }
-                    poseChanged = skin.HasPoseChanged(skinned);
-                    mesh = skin.Baked;
+                    mesh = geometry.PosedMesh();
+                    poseVersion = geometry.Pose.Version;
                     skinnedCount++;
                 }
                 for (int i = 0; i < count; i++)
@@ -365,7 +325,8 @@ namespace ByKush.BURPE
 
                 if (instances.TryGetValue(geometry.Id, out var instance))
                 {
-                    if (!poseChanged && instance.Mesh == mesh && ids.AsSpan().SequenceEqual(instance.Materials) &&
+                    bool needsBake = instance.PoseVersion != poseVersion && refreshSkins.Contains(geometry.Id);
+                    if (!needsBake && instance.Mesh == mesh && ids.AsSpan().SequenceEqual(instance.Materials) &&
                         masks.AsSpan().SequenceEqual(instance.Mask) && opaque.AsSpan().SequenceEqual(instance.Opaque))
                     {
                         if (instance.Transform != transform)
@@ -380,7 +341,6 @@ namespace ByKush.BURPE
                     remove(geometry.Id);
                 }
 
-                if (poseChanged) ((SkinnedMeshRenderer)renderer).BakeMesh(mesh, false);
                 if (mesh.vertexCount == 0)
                 {
                     instances.Remove(geometry.Id);
@@ -389,7 +349,8 @@ namespace ByKush.BURPE
                 }
                 add(geometry.Id, mesh, transform, masks, ids, opaque, geometry.RenderingLayers);
                 instances[geometry.Id] = new Instance
-                    { Mesh = mesh, Transform = transform, Materials = ids, Mask = masks, Opaque = opaque, Frame = frame };
+                    { Mesh = mesh, Transform = transform, Materials = ids, Mask = masks, Opaque = opaque, Frame = frame,
+                      PoseVersion = poseVersion, LastBake = Time.frameCount };
                 sceneDirty = true;
             }
 
@@ -400,10 +361,8 @@ namespace ByKush.BURPE
             {
                 remove(id);
                 instances.Remove(id);
-                if (skins.Remove(id, out var skin)) staleSkins.Add(skin);
                 sceneDirty = true;
             }
-            foreach (var skin in staleSkins) ReleaseSkin(skin.Baked);
 
             if (surfaces == null || surfaces.count < materialData.Count)
             {
@@ -457,29 +416,33 @@ namespace ByKush.BURPE
                 if (supported) skinCandidates.Add(geometry);
             }
 
-            // Rank by approximate projected area, including off-screen actors.
-            // Prefer an existing entry at similar scores to avoid BVH churn.
-            float Priority(BurpeSceneRegistry.Geometry geometry) =>
-                geometry.Bounds.extents.sqrMagnitude /
-                Mathf.Max(.06f, geometry.Bounds.SqrDistance(cameraPosition)) *
-                (skins.ContainsKey(geometry.Id) ? 1.15f : 1f);
+            // Budgets throttle rebuilds, never registration. Service the oldest
+            // changed pose first and always allow one oversized mesh to progress.
+            refreshSkins.Clear();
+            int Age(ulong id) => instances.TryGetValue(id,out var entry)
+                ? Time.frameCount - entry.LastBake : int.MaxValue;
             skinCandidates.Sort((a,b) =>
             {
-                int order = Priority(b).CompareTo(Priority(a));
-                return order != 0 ? order : a.Id.CompareTo(b.Id);
+                int order = Age(b.Id).CompareTo(Age(a.Id));
+                return order != 0 ? order : a.Bounds.SqrDistance(cameraPosition).CompareTo(b.Bounds.SqrDistance(cameraPosition));
             });
             skinCandidatesCount = skinCandidates.Count;
-            int submeshes = 0;
+            int submeshes = 0, scheduled = 0;
             foreach (var geometry in skinCandidates)
             {
-                if (submeshBudget > 0 && submeshes + geometry.Mesh.subMeshCount > submeshBudget) continue;
-                long triangles = 0;
-                for (int i = 0; i < geometry.Mesh.subMeshCount; i++)
-                    triangles += geometry.Mesh.GetIndexCount(i) / 3;
-                if (budget > 0 && skinTriangles + triangles > budget) continue;
-                skinTriangles += (int)triangles;
-                submeshes += geometry.Mesh.subMeshCount;
                 selectedSkins.Add(geometry.Id);
+                geometry.PosedMesh();
+                int triangles = 0;
+                for (int i = 0; i < geometry.Mesh.subMeshCount; i++)
+                    triangles += (int)(geometry.Mesh.GetIndexCount(i) / 3);
+                skinTriangles += triangles;
+                if (!instances.TryGetValue(geometry.Id,out var entry) ||
+                    entry.PoseVersion == geometry.Pose.Version) continue;
+                if (scheduled > 0 && ((submeshBudget > 0 && submeshes + geometry.Mesh.subMeshCount > submeshBudget) ||
+                    (budget > 0 && scheduled + triangles > budget))) continue;
+                refreshSkins.Add(geometry.Id);
+                scheduled += triangles;
+                submeshes += geometry.Mesh.subMeshCount;
             }
         }
 
@@ -584,19 +547,6 @@ namespace ByKush.BURPE
                 shader.Dispatch(cmd, scratch, dispatchArgs);
         }
 
-        private static void ReleaseSkin(Mesh mesh)
-        {
-#if UNITY_EDITOR
-            // Renderer features can be recreated in OnValidate or while recording a graph.
-            if (!Application.isPlaying)
-            {
-                UnityEditor.EditorApplication.delayCall += () => CoreUtils.Destroy(mesh);
-                return;
-            }
-#endif
-            UnityEngine.Object.Destroy(mesh);
-        }
-
         public void Dispose()
         {
             shader = null;
@@ -612,8 +562,6 @@ namespace ByKush.BURPE
             atlas = null;
             adapter?.Dispose();
             adapter = null;
-            foreach (var skin in skins.Values) ReleaseSkin(skin.Baked);
-            skins.Clear();
             context?.Dispose();
             context = null;
         }

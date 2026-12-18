@@ -71,7 +71,8 @@ namespace ByKush.BURPE
             Failure="";
             LastCaptureRebuilt=false;
             registry=BurpeSceneRegistry.RefreshGameplay();
-            Vector3 cameraPosition = camera.transform.position;
+            // Extend the view-facing side without losing the full bounce radius behind the eye.
+            Vector3 cameraPosition = camera.transform.position + camera.transform.forward * (distance * .5f);
             bool reframe = !captured || captureRadius != distance * 2 ||
                 (cameraPosition - captureCenter).sqrMagnitude > distance * distance * .125f;
             if (reframe)
@@ -178,7 +179,10 @@ namespace ByKush.BURPE
 
         private void RecordGather(RasterCommandBuffer cmd,GatherData data)
         {
+            inputs.Clear();
             inputs.SetMatrix(ViewProjection,data.Projection);
+            inputs.SetVector("_BurpeSearchRadius", new Vector4(data.Distance / data.Light.Size.x,
+                data.Distance / data.Light.Size.y,0,0));
             inputs.SetMatrix("_BurpeReceiverView",data.View);
             inputs.SetMatrix("_BurpeLightVP",data.Light.VP);
             inputs.SetVector(LightDirection,data.Light.ToLight);

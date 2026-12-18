@@ -48,11 +48,12 @@ namespace ByKush.BURPE
             public readonly bool Receives;
             public Draw(BurpeSceneRegistry.Geometry geometry,int submesh,Vector4 diffuse,Vector4 emission,bool receives=true)
             {
-                Mesh=geometry.Mesh;
-                Transform=geometry.Source.transform.localToWorldMatrix;
+                Mesh=geometry.PosedMesh();
+                Transform=geometry.Source is SkinnedMeshRenderer
+                    ? geometry.Source.transform.localToWorldMatrix : geometry.LocalToWorld;
                 Layer=geometry.Layer;RenderingLayers=geometry.RenderingLayers;
                 Surface=geometry.Materials[submesh];Receives=receives;Bounds=geometry.Bounds;
-                Submesh=submesh;Diffuse=diffuse;Emission=emission;
+                Submesh=geometry.FirstSubmesh+submesh;Diffuse=diffuse;Emission=emission;
             }
         }
 
@@ -202,7 +203,7 @@ namespace ByKush.BURPE
                 if ((layers & (1 << geometry.Layer)) == 0 || !bounds.Intersects(geometry.Bounds)) continue;
                 if (geometry.Source is Renderer renderer &&
                     lodMembership.TryGetValue(renderer, out bool highest) && !highest) continue;
-                if (geometry.Source is not MeshRenderer || !geometry.Mesh || !IsFinite(geometry.Bounds.min) ||
+                if (geometry.Source is not (MeshRenderer or SkinnedMeshRenderer) || !geometry.Mesh || !IsFinite(geometry.Bounds.min) ||
                     !IsFinite(geometry.Bounds.max) || !float.IsFinite(geometry.LocalToWorld.determinant) ||
                     geometry.LocalToWorld.determinant == 0)
                 {
@@ -210,10 +211,10 @@ namespace ByKush.BURPE
                     continue;
                 }
 
-                int slots = Mathf.Min(geometry.Mesh.subMeshCount, geometry.Materials.Length);
+                int slots = Mathf.Min(geometry.Mesh.subMeshCount - geometry.FirstSubmesh, geometry.Materials.Length);
                 for (int i = 0; i < slots; i++)
                 {
-                    if (geometry.Mesh.GetTopology(i) != MeshTopology.Triangles) { skipped++; continue; }
+                    if (geometry.Mesh.GetTopology(geometry.FirstSubmesh+i) != MeshTopology.Triangles) { skipped++; continue; }
                     var surface = geometry.Materials[i];
                     if (surface == null || surface.Transparent) continue;
                     bool supported = surface.Kind != BurpeMaterialSnapshot.Model.Unsupported;
@@ -236,7 +237,7 @@ namespace ByKush.BURPE
             localLights.Clear();
             foreach (var light in registry.Lights.Values)
             {
-                if ((light.CullingMask & layers) == 0 || light.BakeType != LightmapBakeType.Realtime ||
+                if ((light.CullingMask & layers) == 0 || light.BakeType == LightmapBakeType.Baked ||
                     !float.IsFinite(light.Intensity) || light.Intensity < 0) continue;
                 switch (light.Type)
                 {

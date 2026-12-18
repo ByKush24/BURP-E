@@ -23,7 +23,7 @@ namespace ByKush.BURPE
         [SerializeField] private LayerMask geometryLayers=-1;
 
         [SerializeField, Range(0,32)] private int localLightBudget=8;
-        [SerializeField] private bool preserveNativeAmbient=true;
+        [SerializeField] private bool preserveNativeAmbient=false;
 
         private GiPass pass;
         private BurpeWorldIndirect world;
@@ -123,7 +123,7 @@ namespace ByKush.BURPE
             {
                 var cameraData=frame.Get<UniversalCameraData>();
                 var camera=cameraData.camera;
-                int samples=feature.quality==Quality.Low?8:feature.quality==Quality.High?24:12;
+                int samples=feature.quality==Quality.Low?16:feature.quality==Quality.High?32:24;
                 int visibilitySize=feature.quality==Quality.Low?64:feature.quality==Quality.High?192:128;
                 int steps=feature.quality==Quality.Low?6:feature.quality==Quality.High?14:10;
 #if UNITY_EDITOR

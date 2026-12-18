@@ -22,6 +22,7 @@ Shader "Hidden/BURP-E/World Indirect"
         int _BurpeLocalLightCount;
         float4 _BurpeLocalPositions[32], _BurpeLocalColors[32], _BurpeLocalDirections[32], _BurpeLocalCones[32];
         float _BurpePreserveAmbient;
+        float2 _BurpeSearchRadius;
         float3 _BurpeLightDirection, _BurpeLightColor;
         float _BurpeTexelArea;
         int _BurpeMapSize;
@@ -181,6 +182,8 @@ Shader "Hidden/BURP-E/World Indirect"
             [loop] for (int i = 0; i < steps; i++)
             {
                 float t = (i + 0.5) / steps;
+                // Do not mistake the emitter or receiver footprint for a blocker.
+                if (min(t,1-t) * max(footprint.x,footprint.y) < .75) continue;
                 float2 uv = lerp(a, b, t);
                 if (any(uv < 0) || any(uv >= 1)) continue;
                 float front = _BurpeVisibilityDepth.Load(int3((int2)(uv * _BurpeVisibilitySize), 0));
@@ -198,8 +201,16 @@ Shader "Hidden/BURP-E/World Indirect"
         {
             float3 irradiance = 0.0;
             float3 receiverNormal = secondaryVisibility ? SurfaceNormal(input) : SafeNormalize(input.normal);
-            [loop] for (int y = 0; y < _BurpeMapSize; y++)
-            [loop] for (int x = 0; x < _BurpeMapSize; x++)
+            // Orthographic projection bounds all possible emitters by a rectangle.
+            int2 lo = 0, hi = _BurpeMapSize;
+            if (secondaryVisibility)
+            {
+                float2 center = LightUV(input.position);
+                lo = max(0, int2(floor((center - _BurpeSearchRadius) * _BurpeMapSize)));
+                hi = min(_BurpeMapSize, int2(ceil((center + _BurpeSearchRadius) * _BurpeMapSize)));
+            }
+            [loop] for (int y = lo.y; y < hi.y; y++)
+            [loop] for (int x = lo.x; x < hi.x; x++)
             {
                 int3 coord = int3(x, y, 0);
                 float4 source = _BurpePositions.Load(coord);
@@ -233,8 +244,15 @@ Shader "Hidden/BURP-E/World Indirect"
 
         float4 Receiver(Varyings input) : SV_Target
         {
+            // The camera can be inside an FPS head or body. Match material
+            // culling instead of letting the back of that mesh replace all receivers.
+            float facing = dot(input.normal, GetWorldSpaceNormalizeViewDir(input.position));
+            if ((_BurpeSurfaceFlags.w == 2 && facing < 0) ||
+                (_BurpeSurfaceFlags.w == 1 && facing > 0)) discard;
             CapturedBase(input);
             float depth = -mul(_BurpeReceiverView, float4(input.position, 1)).z;
+            float2 uv = LightUV(input.position);
+            if (any(uv < 0) || any(uv >= 1)) return 0;
             return float4(Gather(input, true) * _BurpeIntensity, _BurpePreserveAmbient > .5 ? -depth : depth);
         }
         ENDHLSL

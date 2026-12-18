@@ -138,7 +138,7 @@ Shader "Hidden/BURP-E/Reflections"
                         float facing = dot(n,-ray);
                         float3 delta = WorldAt(uv,raw)-origin;
                         float hitT = -dot(delta,n)/max(.0001,facing);
-                        float slack = min(_BurpeTraceSettings.w,tolerance*.5);
+                        float slack = min(_BurpeTraceSettings.w,tolerance*.25);
                         bool receiver = all(abs((uv-receiverUV)*size)<.5);
                         if (!receiver && facing > .0001 && hitT > .006 &&
                             hitT >= travelled-slack && hitT <= end+slack &&
@@ -150,6 +150,9 @@ Shader "Hidden/BURP-E/Reflections"
                         // Never march behind an occluder to accept a second apparent hit.
                         if (farZ >= z && !receiver)
                             return float4(safe,travelled,0,BURPE_UNCERTAIN);
+                        // Within the launch texel the biased ray is on the outside
+                        // of its own surface. Extend only while in front of depth.
+                        if (safe == travelled && farZ < z - .0005) safe = end;
                     }
                     else if (safe == travelled) safe = end;
                     t = nextT;
@@ -276,7 +279,7 @@ Shader "Hidden/BURP-E/Reflections"
                 if (roughness < .045 || footprint <= 1) return half4(center.rgb,1);
                 float3 position = WorldAt(uv,depth);
                 float3 normal = DecodeNormal(uv);
-                float radius = min(8, sqrt(footprint));
+                float radius = min(5, sqrt(footprint));
                 float total = 1;
                 float3 radiance = center.rgb;
                 [unroll] for(int i=0;i<8;i++)
