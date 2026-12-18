@@ -20,16 +20,16 @@ namespace ByKush.BURPE
         [SerializeField] private bool showReflectionRoutes;
         [SerializeField, Range(0, 1)] private float intensity = 1;
         [SerializeField, Range(8, 64)] private int screenSteps = 24;
-        [SerializeField, Range(1, 4)] private int resolutionDivisor = 3;
+        [SerializeField, Range(1, 4)] private int resolutionDivisor = 1;
         [SerializeField, Min(.1f)] private float screenDistance = 24;
         [SerializeField, Min(.01f)] private float screenThickness = .18f;
         [SerializeField, Min(.1f)] private float worldDistance = 36;
-        [SerializeField, Range(.15f, 1f)] private float maximumRoughness = .85f;
+        [SerializeField, Range(.15f, 1f)] private float maximumRoughness = 1f;
         [SerializeField] private bool traceSkinnedMeshes = true;
         [SerializeField, Min(0), Tooltip("Triangle budget for current-pose software BVH rebuilds. Zero is unlimited.")]
-        private int skinnedTriangleBudget = 32768;
+        private int skinnedTriangleBudget = 0;
         [SerializeField, Min(0), Tooltip("Maximum number of deformed submeshes in the software BVH. Zero is unlimited.")]
-        private int skinnedSubmeshBudget = 3;
+        private int skinnedSubmeshBudget = 0;
 
         internal static readonly ProfilingSampler ScreenSampler = new("BURP-E SSR");
         internal static readonly ProfilingSampler PrepareSampler = new("BURP-E reflection preparation");
@@ -101,7 +101,6 @@ namespace ByKush.BURPE
             private static readonly int Depth = Shader.PropertyToID("_BurpeTraceDepth");
             private static readonly int Hierarchy = Shader.PropertyToID("_BurpeDepthHierarchy");
             private static readonly int Layout = Shader.PropertyToID("_BurpeDepthLayout");
-            private static readonly int Mips = Shader.PropertyToID("_BurpeRadianceMips");
             private static readonly int Normals = Shader.PropertyToID("_BurpeTraceNormals");
             private static readonly int Flags = Shader.PropertyToID("_BurpeTraceFlags");
             private static readonly int Settings = Shader.PropertyToID("_BurpeTraceSettings");
@@ -117,37 +116,10 @@ namespace ByKush.BURPE
 
             private sealed class TraceData
             {
-                internal TextureHandle Source, Depth, Normals, Flags, Hierarchy, Mips;
+                internal TextureHandle Source, Depth, Normals, Flags, Hierarchy;
                 internal Vector4[] Layout;
                 internal Material Material;
                 internal Vector4 Settings;
-            }
-
-            private sealed class MipData
-            {
-                internal TextureHandle Texture;
-            }
-
-            private static TextureHandle RecordRadianceMips(RenderGraph graph, TextureHandle sceneColor)
-            {
-                var desc = graph.GetTextureDesc(sceneColor);
-                desc.name = "BURP-E opaque radiance mips";
-                desc.width = Mathf.Max(1, desc.width / 2);
-                desc.height = Mathf.Max(1, desc.height / 2);
-                desc.colorFormat = GraphicsFormat.B10G11R11_UFloatPack32;
-                desc.msaaSamples = MSAASamples.None;
-                desc.depthBufferBits = DepthBits.None;
-                desc.filterMode = FilterMode.Trilinear;
-                desc.useMipMap = true;
-                desc.autoGenerateMips = false;
-                var mips = graph.CreateTexture(desc);
-                graph.AddBlitPass(sceneColor, mips, Vector2.one, Vector2.zero, passName:"BURP-E radiance copy");
-                using var builder = graph.AddUnsafePass<MipData>("BURP-E radiance prefilter", out var data);
-                data.Texture = mips;
-                builder.UseTexture(mips, AccessFlags.ReadWrite);
-                builder.SetRenderFunc(static (MipData d, UnsafeGraphContext ctx) =>
-                    CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd).GenerateMips(d.Texture));
-                return mips;
             }
 
             private static TextureHandle Reconstruct(RenderGraph graph, Material material, TextureHandle traced,
@@ -196,11 +168,10 @@ namespace ByKush.BURPE
 
                 var source = resources.activeColorTexture;
                 var depthLayout = new Vector4[8];
-                TextureHandle depthPyramid, radiance;
+                TextureHandle depthPyramid;
                 using (new RenderGraphProfilingScope(graph, PrepareSampler))
                 {
                     depthPyramid = BuildDepth(graph, resources.cameraDepthTexture, feature.material, depthLayout);
-                    radiance = RecordRadianceMips(graph, source);
                 }
                 var desc = graph.GetTextureDesc(source);
                 int divisor = Mathf.Max(1, feature.resolutionDivisor);
@@ -227,13 +198,11 @@ namespace ByKush.BURPE
                     data.Material = feature.material;
                     data.Hierarchy = depthPyramid;
                     data.Layout = depthLayout;
-                    data.Mips = radiance;
                     data.Settings = new Vector4(feature.maximumRoughness, feature.screenSteps, feature.screenDistance, feature.screenThickness);
                     builder.UseTexture(data.Source);
                     builder.UseTexture(data.Depth);
                     builder.UseTexture(data.Flags);
                     builder.UseTexture(data.Hierarchy);
-                    builder.UseTexture(data.Mips);
                     builder.UseTexture(data.Normals);
                     builder.SetRenderAttachment(traced, 0, AccessFlags.Write);
                     builder.SetRenderAttachment(directions, 1, AccessFlags.Write);
@@ -243,7 +212,6 @@ namespace ByKush.BURPE
                         ctx.cmd.SetGlobalTexture(Depth, d.Depth);
                         ctx.cmd.SetGlobalTexture(Hierarchy, d.Hierarchy);
                         ctx.cmd.SetGlobalVectorArray(Layout, d.Layout);
-                        ctx.cmd.SetGlobalTexture(Mips, d.Mips);
                         ctx.cmd.SetGlobalTexture(Flags, d.Flags);
                         ctx.cmd.SetGlobalTexture(Normals, d.Normals);
                         ctx.cmd.SetGlobalVector(Settings, d.Settings);
@@ -256,7 +224,7 @@ namespace ByKush.BURPE
                 {
                     var camera = frame.Get<UniversalCameraData>();
                     feature.world.Record(graph, camera, resources.cameraDepthTexture, gb[2],
-                        traced, directions, source, radiance, desc.width, desc.height, feature.worldDistance,
+                        traced, directions, source, desc.width, desc.height, feature.worldDistance,
                         feature.traceSkinnedMeshes, feature.skinnedTriangleBudget, feature.skinnedSubmeshBudget);
                     feature.Status += " " + feature.world.Status;
                 }

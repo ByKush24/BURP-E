@@ -3,6 +3,9 @@
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Packing.hlsl"
 #include "BurpeReflectionCommon.hlsl"
 
+// The compacted list is one-dimensional. Keep 128 lanes active per group.
+#define UNIFIED_RT_GROUP_SIZE_X 128
+#define UNIFIED_RT_GROUP_SIZE_Y 1
 #define UNIFIED_RT_PAYLOAD UnifiedRT::Hit
 #define UNIFIED_RT_RAYGEN_FUNC RayGenExecute
 #define UNIFIED_RT_CLOSESTHIT_FUNC ClosestHitExecute
@@ -15,7 +18,7 @@ UNIFIED_RT_DECLARE_ACCEL_STRUCT(_BurpeWorldScene);
 RWTexture2D<float4> _BurpeWorldResult;
 StructuredBuffer<uint> _BurpeUnresolved;
 Texture2D<float> _BurpeWorldDepth;
-Texture2D<float4> _BurpeWorldNormals, _BurpeWorldDirections, _BurpeWorldSource, _BurpeWorldMips;
+Texture2D<float4> _BurpeWorldNormals, _BurpeWorldDirections, _BurpeWorldSource;
 Texture2DArray<float4> _BurpeWorldAtlas;
 float4 _BurpeWorldEye, _BurpeWorldSunDirection, _BurpeWorldSunColor;
 float4 _BurpeAmbientRight, _BurpeAmbientLeft, _BurpeAmbientUp, _BurpeAmbientDown, _BurpeAmbientFront, _BurpeAmbientBack;
@@ -61,8 +64,8 @@ float3 BurpeWorldPosition(float2 uv, float depth)
 }
 
 // If the BVH hit is visible at that exact depth, use the same lighting and
-// cone-filtered opaque radiance as the screen path.
-bool VisibleRadiance(float3 hitPosition, float roughness, float travel, out float3 radiance)
+// opaque radiance as the screen path.
+bool VisibleRadiance(float3 hitPosition, out float3 radiance)
 {
     radiance = 0;
     float4 clip = mul(_BurpeWorldVP,float4(hitPosition,1));
@@ -75,13 +78,9 @@ bool VisibleRadiance(float3 hitPosition, float roughness, float travel, out floa
     float depth = _BurpeWorldDepth.SampleLevel(sampler_PointClamp,uv,0);
     float eye = abs(mul(_BurpeWorldView,float4(hitPosition,1)).z);
     float3 visible = BurpeWorldPosition(uv,depth);
-    if (distance(hitPosition,visible) > max(.02,eye*.004)) return false;
+    if (distance(hitPosition,visible) > max(.003,eye*1.5/_BurpeWorldProjectionPixels)) return false;
 
-    float footprint = BurpeRadianceFootprint(roughness,travel,_BurpeWorldProjectionPixels,
-        _BurpeWorldEye.w > .5 ? 1 : eye);
-    float3 full = _BurpeWorldSource.SampleLevel(sampler_LinearClamp,uv,0).rgb;
-    float3 filtered = _BurpeWorldMips.SampleLevel(sampler_TrilinearClamp,uv,clamp(log2(footprint*.5),0,6)).rgb;
-    radiance = lerp(full,filtered,smoothstep(1,3,footprint));
+    radiance = _BurpeWorldSource.SampleLevel(sampler_PointClamp,uv,0).rgb;
     return true;
 }
 
@@ -91,7 +90,8 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
     _BurpeWorldResult.GetDimensions(width,height);
     uint index = _BurpeUnresolved[dispatchInfo.dispatchThreadID.x];
     uint2 pixel = uint2(index % width,index / width);
-    if (_BurpeWorldResult[pixel].a >= 0) return;
+    float4 continuation = _BurpeWorldResult[pixel];
+    if (continuation.a >= 0) return;
 
     uint depthWidth, depthHeight;
     _BurpeWorldDepth.GetDimensions(depthWidth,depthHeight);
@@ -106,8 +106,12 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
     UnifiedRT::Ray ray;
     ray.origin = position + geometric * BurpeReflectionBias(position,_BurpeWorldEye.xyz);
     ray.direction = rayDirection;
-    ray.tMin = .006;
+    // Keep RayTCurrent relative to the original biased origin. Roll back by
+    // more than one FP16 ULP so rounding cannot advance into the unknown cell.
+    float prefix = min(continuation.x,continuation.y);
+    ray.tMin = max(.006,prefix - max(.003,prefix*.002));
     ray.tMax = _BurpeWorldDistance;
+    if (ray.tMin >= ray.tMax) return;
     UnifiedRT::RayTracingAccelStruct scene = UNIFIED_RT_GET_ACCEL_STRUCT(_BurpeWorldScene);
     UnifiedRT::Hit hit = UnifiedRT::Hit::Invalid();
     UnifiedRT::TraceRay(dispatchInfo, scene, 1, ray, 0, hit);
@@ -117,9 +121,9 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
     float route = (instance.userMaterialID & 0x80000000u) != 0 ? 2 : 1;
     float3 hitPosition = ray.origin + ray.direction * hit.hitDistance;
     float3 radiance;
-    if (VisibleRadiance(hitPosition,roughness,hit.hitDistance,radiance))
+    if (VisibleRadiance(hitPosition,radiance))
     {
-        _BurpeWorldResult[pixel] = float4(radiance,route + .99);
+        _BurpeWorldResult[pixel] = float4(radiance,BurpeHit(hit.hitDistance,route));
         return;
     }
 
@@ -145,5 +149,5 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
                      n2.z * (hitNormal.z >= 0 ? _BurpeAmbientFront.rgb : _BurpeAmbientBack.rgb);
     radiance = emission + albedo * (max(ambient, 0) +
         _BurpeWorldSunColor.rgb * saturate(dot(hitNormal, _BurpeWorldSunDirection.xyz)) / PI);
-    _BurpeWorldResult[pixel] = float4(radiance, route + .85);
+    _BurpeWorldResult[pixel] = float4(radiance, BurpeHit(hit.hitDistance,route));
 }

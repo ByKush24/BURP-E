@@ -7,3 +7,4 @@ Deferred+ runs textured RSM GI and SSR-first hybrid reflections in TestGrnds. Th
 - Off-screen hit lighting is approximate. Fine detail on rough curved surfaces can still show sampling noise. Skin rebuild budgets limit coverage. Deployment and non-reference backends remain unqualified.
 
 See [Session 0011](logs/0011-2026-12-17-reflection-roughness.md) for measurements and [README](README.md#enable-burp-e) for setup.
+Session 0012 checkpoint. Full-resolution mirror SSR and conservative BVH continuation are wired. TestGrnds imported the 128x1 kernel. Next verify gameplay routes, GI replacement and GPU cost.

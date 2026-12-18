@@ -2,8 +2,8 @@
 #pragma kernel Compact
 #pragma target 4.5
 
-RWTexture2D<float4> _ReflectionRoutes;
-Texture2D<float4> _ReflectionNormals;
+Texture2D<float4> _ReflectionRoutes;
+
 AppendStructuredBuffer<uint> _Unresolved;
 
 [numthreads(8, 8, 1)]
@@ -13,22 +13,6 @@ void Compact(uint3 dispatchID : SV_DispatchThreadID)
     _ReflectionRoutes.GetDimensions(width,height);
     uint2 pixel = dispatchID.xy;
     if (pixel.x >= width || pixel.y >= height) return;
-    if (_ReflectionRoutes[pixel].a != -1) return;
-
-    // Broad lobes are reconstructed from a subset of their unresolved samples.
-    // Sharper queries retain full coverage. Unscheduled pixels differ from misses.
-    uint normalWidth, normalHeight;
-    _ReflectionNormals.GetDimensions(normalWidth,normalHeight);
-    float2 uv = (float2(pixel)+.5)/float2(width,height);
-    uint2 normalCoord = min(uint2(uv*float2(normalWidth,normalHeight)),uint2(normalWidth,normalHeight)-1);
-    float roughness = 1 - _ReflectionNormals[normalCoord].a;
-    uint phase = (pixel.x ^ pixel.y) & 1u;
-    phase |= ((pixel.y ^ (pixel.x >> 1)) & 1u) << 1u;
-    uint samples = 4u - (uint)floor(smoothstep(.22,.55,roughness)*3.99);
-    if (phase >= samples)
-    {
-        _ReflectionRoutes[pixel] = float4(0,0,0,-2);
-        return;
-    }
-    _Unresolved.Append(pixel.y*width+pixel.x);
+    if (_ReflectionRoutes[pixel].a < 0)
+        _Unresolved.Append(pixel.y*width+pixel.x);
 }
