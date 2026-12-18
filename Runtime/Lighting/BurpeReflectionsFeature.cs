@@ -31,6 +31,7 @@ namespace ByKush.BURPE
         [SerializeField, Min(0), Tooltip("Deformed submeshes to refresh per frame. Zero is unlimited.")]
         private int skinnedSubmeshBudget = 2;
 
+        internal static readonly ProfilingSampler CopySampler = new("BURP-E signed color copy");
         internal static readonly ProfilingSampler ScreenSampler = new("BURP-E SSR");
         internal static readonly ProfilingSampler PrepareSampler = new("BURP-E reflection preparation");
         internal static readonly ProfilingSampler FilterSampler = new("BURP-E spatial reflection filter");
@@ -99,6 +100,7 @@ namespace ByKush.BURPE
         {
             private readonly BurpeReflectionsFeature feature;
             private static readonly int Depth = Shader.PropertyToID("_BurpeTraceDepth");
+            private static readonly int Mips = Shader.PropertyToID("_BurpeRadianceMips");
             private static readonly int Hierarchy = Shader.PropertyToID("_BurpeDepthHierarchy");
             private static readonly int Layout = Shader.PropertyToID("_BurpeDepthLayout");
             private static readonly int Normals = Shader.PropertyToID("_BurpeTraceNormals");
@@ -116,10 +118,37 @@ namespace ByKush.BURPE
 
             private sealed class TraceData
             {
-                internal TextureHandle Source, Depth, Normals, Flags, Hierarchy;
+                internal TextureHandle Source, Depth, Normals, Flags, Hierarchy, Mips;
                 internal Vector4[] Layout;
                 internal Material Material;
                 internal Vector4 Settings;
+            }
+
+            private sealed class MipData
+            {
+                internal TextureHandle Texture;
+            }
+
+            private static TextureHandle RecordRadianceMips(RenderGraph graph, TextureHandle sceneColor)
+            {
+                var desc = graph.GetTextureDesc(sceneColor);
+                desc.name = "BURP-E opaque radiance mips";
+                desc.width = Mathf.Max(1, desc.width / 2);
+                desc.height = Mathf.Max(1, desc.height / 2);
+                desc.colorFormat = GraphicsFormat.B10G11R11_UFloatPack32;
+                desc.msaaSamples = MSAASamples.None;
+                desc.depthBufferBits = DepthBits.None;
+                desc.filterMode = FilterMode.Trilinear;
+                desc.useMipMap = true;
+                desc.autoGenerateMips = false;
+                var mips = graph.CreateTexture(desc);
+                graph.AddBlitPass(sceneColor, mips, Vector2.one, Vector2.zero, passName:"BURP-E radiance copy");
+                using var builder = graph.AddUnsafePass<MipData>("BURP-E radiance prefilter", out var data);
+                data.Texture = mips;
+                builder.UseTexture(mips, AccessFlags.ReadWrite);
+                builder.SetRenderFunc(static (MipData d, UnsafeGraphContext ctx) =>
+                    CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd).GenerateMips(d.Texture));
+                return mips;
             }
 
             private static TextureHandle Reconstruct(RenderGraph graph, Material material, TextureHandle traced,
@@ -168,10 +197,11 @@ namespace ByKush.BURPE
 
                 var source = resources.activeColorTexture;
                 var depthLayout = new Vector4[8];
-                TextureHandle depthPyramid;
+                TextureHandle depthPyramid, radiance;
                 using (new RenderGraphProfilingScope(graph, PrepareSampler))
                 {
                     depthPyramid = BuildDepth(graph, resources.cameraDepthTexture, feature.material, depthLayout);
+                    radiance = RecordRadianceMips(graph, source);
                 }
                 var desc = graph.GetTextureDesc(source);
                 int divisor = Mathf.Max(1, feature.resolutionDivisor);
@@ -198,6 +228,8 @@ namespace ByKush.BURPE
                     data.Material = feature.material;
                     data.Hierarchy = depthPyramid;
                     data.Layout = depthLayout;
+                    data.Mips = radiance;
+                    builder.UseTexture(radiance);
                     data.Settings = new Vector4(feature.maximumRoughness, feature.screenSteps, feature.screenDistance, feature.screenThickness);
                     builder.UseTexture(data.Source);
                     builder.UseTexture(data.Depth);
@@ -210,6 +242,7 @@ namespace ByKush.BURPE
                     builder.SetRenderFunc(static (TraceData d, RasterGraphContext ctx) =>
                     {
                         ctx.cmd.SetGlobalTexture(Depth, d.Depth);
+                        ctx.cmd.SetGlobalTexture(Mips, d.Mips);
                         ctx.cmd.SetGlobalTexture(Hierarchy, d.Hierarchy);
                         ctx.cmd.SetGlobalVectorArray(Layout, d.Layout);
                         ctx.cmd.SetGlobalTexture(Flags, d.Flags);
@@ -224,7 +257,7 @@ namespace ByKush.BURPE
                 {
                     var camera = frame.Get<UniversalCameraData>();
                     feature.world.Record(graph, camera, resources.cameraDepthTexture, gb[2],
-                        traced, directions, source, desc.width, desc.height, feature.worldDistance,
+                        traced, directions, source, radiance, desc.width, desc.height, feature.worldDistance,
                         feature.traceSkinnedMeshes, feature.skinnedTriangleBudget, feature.skinnedSubmeshBudget);
                     feature.Status += " " + feature.world.Status;
                 }
@@ -252,7 +285,8 @@ namespace ByKush.BURPE
                         hdr.name = "BURP-E signed environment resolve";
                         hdr.colorFormat = GraphicsFormat.R16G16B16A16_SFloat;
                         var signedColor = graph.CreateTexture(hdr);
-                        graph.AddBlitPass(source, signedColor, Vector2.one, Vector2.zero, passName:"BURP-E signed color copy");
+                        using (new RenderGraphProfilingScope(graph, CopySampler))
+                            graph.AddBlitPass(source, signedColor, Vector2.one, Vector2.zero, passName:"BURP-E copy HDR");
                         resources.cameraColor = signedColor;
                     }
                     Resolve(graph, frame, filtered, feature.intensity);

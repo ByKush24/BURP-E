@@ -16,7 +16,7 @@ namespace ByKush.BURPE
         private readonly RTHandle[] captureHandles=new RTHandle[4];
         private RenderTexture visibility,visibilityDepth,receiver,receiverDepth;
         private RTHandle visibilityHandle,visibilityDepthHandle,receiverHandle,receiverDepthHandle;
-        private int recordedLayers;
+        private int recordedLayers, recordedBudget;
         private LightFrame lightFrame;
 
         private readonly struct LightFrame
@@ -80,7 +80,7 @@ namespace ByKush.BURPE
                 captureCenter = cameraPosition;
                 captureRadius = distance * 2;
             }
-            bool rebuild=reframe||recordedLayers!=layers||capturedRevision!=registry.Revision;
+            bool rebuild=reframe||recordedBudget!=lightBudget||recordedLayers!=layers||capturedRevision!=registry.Revision;
             bool restored=!positions.IsCreated()||!normals.IsCreated()||!flux.IsCreated()||!depth.IsCreated()||
                 !visibility||!visibility.IsCreated()||!visibilityDepth||!visibilityDepth.IsCreated();
             try
@@ -115,17 +115,6 @@ namespace ByKush.BURPE
                 var v=graph.ImportTexture(visibilityHandle);
                 if(rebuild)
                 {
-                    using(var pass=graph.AddUnsafePass<CaptureData>(CaptureSampler.name,out var data,CaptureSampler))
-                    {
-                        data.Owner=this;data.Light=lightFrame;
-                        pass.UseTexture(p,AccessFlags.Write);
-                        pass.UseTexture(n,AccessFlags.Write);
-                        pass.UseTexture(f,AccessFlags.Write);
-                        pass.UseTexture(graph.ImportTexture(captureHandles[3]),AccessFlags.Write);
-                        pass.AllowGlobalStateModification(true);
-                        pass.SetRenderFunc(static (CaptureData d,UnsafeGraphContext ctx)=>
-                            d.Owner.RecordCapture(CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd),d.Light));
-                    }
                     using(var pass=graph.AddUnsafePass<CaptureData>(VisibilitySampler.name,out var data,VisibilitySampler))
                     {
                         data.Owner=this;data.Light=lightFrame;
@@ -135,9 +124,22 @@ namespace ByKush.BURPE
                         pass.SetRenderFunc(static (CaptureData d,UnsafeGraphContext ctx)=>
                             d.Owner.RecordVisibility(CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd),d.Light));
                     }
+                    using(var pass=graph.AddUnsafePass<CaptureData>(CaptureSampler.name,out var data,CaptureSampler))
+                    {
+                        data.Owner=this;data.Light=lightFrame;
+                        pass.UseTexture(v,AccessFlags.Read);
+                        pass.UseTexture(p,AccessFlags.Write);
+                        pass.UseTexture(n,AccessFlags.Write);
+                        pass.UseTexture(f,AccessFlags.Write);
+                        pass.UseTexture(graph.ImportTexture(captureHandles[3]),AccessFlags.Write);
+                        pass.AllowGlobalStateModification(true);
+                        pass.SetRenderFunc(static (CaptureData d,UnsafeGraphContext ctx)=>
+                            d.Owner.RecordCapture(CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd),d.Light));
+                    }
                     captured=true;
                     capturedRevision=registry.Revision;
                     recordedLayers=layers;
+                    recordedBudget=lightBudget;
                     LastCaptureRebuilt=true;
                 }
 

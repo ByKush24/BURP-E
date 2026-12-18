@@ -90,7 +90,7 @@ namespace ByKush.BURPE
         private sealed class WorldData
         {
             internal BurpeReflectionWorld Owner;
-            internal TextureHandle Depth, Normals, Traced, Directions, Source;
+            internal TextureHandle Depth, Normals, Traced, Directions, Source, Mips;
             internal int Width, Height;
             internal Vector4 Eye, SunDirection, SunColor;
             internal Vector4 AmbientRight, AmbientLeft, AmbientUp, AmbientDown, AmbientFront, AmbientBack;
@@ -150,7 +150,7 @@ namespace ByKush.BURPE
             (T)AdapterType.GetMethod(name, parameters).CreateDelegate(typeof(T), adapter);
 
         internal void Record(RenderGraph graph, UniversalCameraData camera, TextureHandle depth, TextureHandle normals,
-            TextureHandle traced, TextureHandle directions, TextureHandle source,
+            TextureHandle traced, TextureHandle directions, TextureHandle source, TextureHandle mips,
             int width, int height, float distance, bool traceSkinned, int skinBudget, int submeshBudget)
         {
             try
@@ -191,6 +191,7 @@ namespace ByKush.BURPE
                 data.Distance = distance;
                 data.Directions = directions;
                 data.Source = source;
+                data.Mips = mips;
                 var cam = camera.camera;
                 data.Eye = cam.transform.position;
                 data.Eye.w = cam.orthographic ? 1 : 0;
@@ -221,6 +222,7 @@ namespace ByKush.BURPE
                 builder.UseTexture(traced, AccessFlags.ReadWrite);
                 builder.UseTexture(directions);
                 builder.UseTexture(source);
+                builder.UseTexture(mips);
                 builder.AllowPassCulling(false);
                 builder.SetRenderFunc(static (WorldData d, UnsafeGraphContext ctx) =>
                     d.Owner.Dispatch(d, CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd)));
@@ -523,6 +525,7 @@ namespace ByKush.BURPE
             bind(cmd, AccelName, shader);
             shader.SetBufferParam(cmd, Shader.PropertyToID("_BurpeUnresolved"), unresolved);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldDirections"), d.Directions);
+            shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldMips"), d.Mips);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldSource"), d.Source);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldResult"), d.Traced);
             shader.SetTextureParam(cmd, Shader.PropertyToID("_BurpeWorldDepth"), d.Depth);

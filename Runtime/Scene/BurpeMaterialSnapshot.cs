@@ -9,7 +9,7 @@ namespace ByKush.BURPE
     // unique material per refresh; never instantiate Renderer.material.
     public sealed class BurpeMaterialSnapshot
     {
-        public enum Model{Unsupported,UrpLit,OpenPbr}
+        public enum Model{Unsupported,UrpLit,OpenPbr,Autodesk}
         public readonly Material Material;
         public readonly Shader Shader;
         public readonly Model Kind;
@@ -43,7 +43,9 @@ namespace ByKush.BURPE
         {
             Material=m;Shader=m?m.shader:null;
             string name=Shader?Shader.name:"";
-            Kind=name=="Universal Render Pipeline/Lit"?Model.UrpLit:name=="ByKush/OpenPBR Realtime"?Model.OpenPbr:Model.Unsupported;
+            Kind=name=="Universal Render Pipeline/Lit"?Model.UrpLit:name=="ByKush/OpenPBR Realtime"?Model.OpenPbr:
+                name=="Universal Render Pipeline/Autodesk Interactive/AutodeskInteractive" ||
+                name=="Parallax/First Person/FPSArmsAutodesk" ? Model.Autodesk : Model.Unsupported;
             Queue=m?m.renderQueue:0;
             Scalars=new float[ScalarNames.Length];Colors=new Vector4[ColorNames.Length];Textures=new TextureSlot[TextureNames.Length];
             for(int i=0;i<Scalars.Length;i++)Scalars[i]=m&&m.HasProperty(ScalarNames[i])?m.GetFloat(ScalarNames[i]):float.NaN;
@@ -52,6 +54,22 @@ namespace ByKush.BURPE
             {
                 string p=TextureNames[i];
                 if(m&&m.HasProperty(p))Textures[i]=new TextureSlot(m.GetTexture(p),m.GetTextureScale(p),m.GetTextureOffset(p));
+            }
+            // Autodesk Interactive and the first-person graph share inputs.
+            // Normalize them into the same snapshot used for Lit/OpenPBR maps.
+            if (Kind == Model.Autodesk)
+            {
+                Colors[0] = m.GetColor("_Color");
+                Vector2 scale = m.GetVector("_UvTiling"), offset = m.GetVector("_UvOffset");
+                void Map(string slot,string texture,string toggle)
+                {
+                    bool use = m.HasProperty(toggle) && m.GetFloat(toggle) > .5f;
+                    Textures[Array.IndexOf(TextureNames,slot)] = new TextureSlot(use ? m.GetTexture(texture) : null,scale,offset);
+                }
+                Map("_BaseMap","_MainTex","_UseColorMap");
+                Map("_MetallicGlossMap","_MetallicGlossMap","_UseMetallicMap");
+                Map("_BumpMap","_BumpMap","_UseNormalMap");
+                Map("_EmissionMap","_EmissionMap","_UseEmissiveMap");
             }
             var enabled=m?m.enabledKeywords:Array.Empty<UnityEngine.Rendering.LocalKeyword>();
             Keywords=new string[enabled.Length];for(int i=0;i<enabled.Length;i++)Keywords[i]=enabled[i].name;
@@ -122,19 +140,21 @@ namespace ByKush.BURPE
             out TextureSlot baseMap, out TextureSlot emissionMap, out float cutoff)
         {
             bool lit = Kind == Model.UrpLit;
+            bool autodesk = Kind == Model.Autodesk;
             bool emits = !lit || Keyword("_EMISSION");
             tint = ((Color)Colors[0]).linear * (1f - Mathf.Clamp01(Scalar("_Metallic")));
             tint.w = Colors[0].w;
             cutoff = AlphaClip ? Scalar("_Cutoff", .5f) : -1;
             emission = emits ? Colors[2] : Vector4.zero;
-            baseMap = lit || ScalarEnabled("_BaseActive") ? Textures[0] : default;
-            emissionMap = emits && (lit || ScalarEnabled("_EmissionActive"))
+            baseMap = lit || autodesk || ScalarEnabled("_BaseActive") ? Textures[0] : default;
+            emissionMap = emits && (lit || autodesk || ScalarEnabled("_EmissionActive"))
                 ? Textures[Array.IndexOf(TextureNames,"_EmissionMap")] : default;
         }
 
         internal void BindCapture(MaterialPropertyBlock block, bool hasTangents)
         {
             bool lit = Kind == Model.UrpLit;
+            bool autodesk = Kind == Model.Autodesk;
             bool supported = Kind != Model.Unsupported;
             bool packed = !lit && Keyword("_OPENPBR_PACKED");
             bool specular = lit && Keyword("_SPECULAR_SETUP");
@@ -142,17 +162,17 @@ namespace ByKush.BURPE
             block.SetVector("_BurpeSurfaceEmission", supported && (!lit || Keyword("_EMISSION")) ? Colors[2] : Vector4.zero);
             block.SetVector("_BurpeSurfaceMetal", new Vector4(
                 specular ? ((Color)Colors[1]).linear.maxColorComponent : Scalar("_Metallic"),
-                lit ? 0 : Scalar(packed ? "_PackedMetal" : "_MetalnessChannel"),
+                lit || autodesk ? 0 : Scalar(packed ? "_PackedMetal" : "_MetalnessChannel"),
                 packed ? Scalar("_PackedMetalInvert") : 0, specular ? 1 : 0));
             block.SetVector("_BurpeSurfaceFlags", new Vector4(1, supported && AlphaClip ? Scalar("_Cutoff") : -1,
                 Scalar("_BumpScale",1f), Scalar("_Cull",2f)));
-            BindMap(block, "_BurpeBaseMap", "_BaseMap", supported && (lit || ScalarEnabled("_BaseActive") || AlphaClip));
+            BindMap(block, "_BurpeBaseMap", "_BaseMap", supported && (lit || autodesk || ScalarEnabled("_BaseActive") || AlphaClip));
             BindMap(block, "_BurpeMetalMap", packed ? "_PackedMap" : specular ? "_SpecGlossMap" : "_MetallicGlossMap",
-                supported && (lit ? Keyword("_METALLICSPECGLOSSMAP") : ScalarEnabled("_MetalActive")));
+                supported && (autodesk || (lit ? Keyword("_METALLICSPECGLOSSMAP") : ScalarEnabled("_MetalActive"))));
             BindMap(block, "_BurpeNormalMap", "_BumpMap", hasTangents && supported &&
-                (lit ? Keyword("_NORMALMAP") : ScalarEnabled("_NormalActive")));
+                (autodesk || (lit ? Keyword("_NORMALMAP") : ScalarEnabled("_NormalActive"))));
             BindMap(block, "_BurpeEmitMap", "_EmissionMap",
-                supported && (lit ? Keyword("_EMISSION") : ScalarEnabled("_EmissionActive")));
+                supported && (autodesk || (lit ? Keyword("_EMISSION") : ScalarEnabled("_EmissionActive"))));
         }
 
         private float Scalar(string name, float fallback=0)

@@ -350,6 +350,13 @@ namespace ByKush.BURPE
             cmd.SetGlobalVector(LightDirection,light.ToLight);
             cmd.SetGlobalVector(LightColor,light.Color);
             cmd.SetGlobalFloat(TexelArea,light.Size.x*light.Size.y/(mapSize*mapSize));
+            if (!scope.HasValue)
+            {
+                cmd.SetGlobalMatrix("_BurpeLightVP",light.VP);
+                cmd.SetGlobalVector("_BurpeLightEye",light.Eye);
+                cmd.SetGlobalFloat("_BurpeVisibilityTexel",Mathf.Max(light.Size.x,light.Size.y)/visibility.width);
+                cmd.SetGlobalInteger("_BurpeVisibilitySize",visibility.width);
+            }
             RecordGeometry(cmd,CapturePass,-1,light.Main);
         }
 

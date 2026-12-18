@@ -112,6 +112,8 @@ Shader "Hidden/BURP-E/World Indirect"
             float4 flux : SV_Target2;
         };
 
+        float2 LightUV(float3 position);
+
         ReflectiveSample Capture(Varyings input)
         {
             ReflectiveSample output = (ReflectiveSample)0;
@@ -138,10 +140,33 @@ Shader "Hidden/BURP-E/World Indirect"
                     emission *= SAMPLE_TEXTURE2D(_BurpeEmitMap, sampler_BurpeEmitMap, MapUV(input.uv, _BurpeEmitMapST)).rgb;
                 normal = SurfaceNormal(input);
             }
+            // An exterior roof may hide every emitter in a room. Inside the
+            // projected footprint of a sheltered lamp, peel the layer above
+            // the lamp, retaining the original depth for directional shadows.
+            float sunVisibility = 1;
+            if (_BurpeLocalLightCount > 0)
+            {
+                float z = dot(input.position - _BurpeLightEye,-_BurpeLightDirection);
+                float bias = _BurpeVisibilityTexel;
+                [loop] for (int j=0; j<_BurpeLocalLightCount; ++j)
+                {
+                    float3 lamp = _BurpeLocalPositions[j].xyz;
+                    float3 delta = lamp - input.position;
+                    float3 lateral = delta - dot(delta,_BurpeLightDirection)*_BurpeLightDirection;
+                    if (dot(lateral,lateral)*_BurpeLocalPositions[j].w > 1) continue;
+                    float2 uv = LightUV(lamp);
+                    if (any(uv < 0) || any(uv >= 1)) continue;
+                    float lampZ = dot(lamp-_BurpeLightEye,-_BurpeLightDirection);
+                    float roof = _BurpeVisibilityDepth.Load(int3(int2(uv*_BurpeVisibilitySize),0));
+                    if (roof > 0 && roof + bias < lampZ && z < lampZ-bias) discard;
+                }
+                float front = _BurpeVisibilityDepth.Load(int3(int2(LightUV(input.position)*_BurpeVisibilitySize),0));
+                if (front > 0 && front + bias < z) sunVisibility = 0;
+            }
             if (facing <= 0.0) return output;
             float area = _BurpeTexelArea / max(facing, 0.1);
             float3 outgoing = emission + diffuse * InvPi *
-                (_BurpeLightColor * saturate(dot(normal, _BurpeLightDirection)) + LocalIrradiance(input.position, normal));
+                (_BurpeLightColor * sunVisibility * saturate(dot(normal, _BurpeLightDirection)) + LocalIrradiance(input.position, normal));
             output.positionArea = float4(input.position, area);
             output.normal = float4(normal, 1.0);
             output.flux = float4(outgoing * area, 1.0);

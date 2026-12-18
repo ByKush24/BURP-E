@@ -123,13 +123,13 @@ namespace ByKush.BURPE
             {
                 var cameraData=frame.Get<UniversalCameraData>();
                 var camera=cameraData.camera;
-                int samples=feature.quality==Quality.Low?16:feature.quality==Quality.High?32:24;
+                int samples=feature.quality==Quality.Low?12:feature.quality==Quality.High?32:20;
                 int visibilitySize=feature.quality==Quality.Low?64:feature.quality==Quality.High?192:128;
                 int steps=feature.quality==Quality.Low?6:feature.quality==Quality.High?14:10;
 #if UNITY_EDITOR
                 if(feature.BypassVisibilityForValidation)steps=0;
 #endif
-                int divisor=feature.quality==Quality.Low?4:feature.quality==Quality.High?2:3;
+                int divisor=feature.quality==Quality.Low?5:feature.quality==Quality.High?2:4;
                 if(feature.world==null||feature.activeQuality!=feature.quality||
                     feature.activeShader!=feature.worldIndirectShader)
                 {

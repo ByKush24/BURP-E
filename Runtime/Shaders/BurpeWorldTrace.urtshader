@@ -18,7 +18,7 @@ UNIFIED_RT_DECLARE_ACCEL_STRUCT(_BurpeWorldScene);
 RWTexture2D<float4> _BurpeWorldResult;
 StructuredBuffer<uint> _BurpeUnresolved;
 Texture2D<float> _BurpeWorldDepth;
-Texture2D<float4> _BurpeWorldNormals, _BurpeWorldDirections, _BurpeWorldSource;
+Texture2D<float4> _BurpeWorldNormals, _BurpeWorldDirections, _BurpeWorldSource, _BurpeWorldMips;
 Texture2DArray<float4> _BurpeWorldAtlas;
 float4 _BurpeWorldEye, _BurpeWorldSunDirection, _BurpeWorldSunColor;
 float4 _BurpeAmbientRight, _BurpeAmbientLeft, _BurpeAmbientUp, _BurpeAmbientDown, _BurpeAmbientFront, _BurpeAmbientBack;
@@ -65,7 +65,7 @@ float3 BurpeWorldPosition(float2 uv, float depth)
 
 // If the BVH hit is visible at that exact depth, use the same lighting and
 // opaque radiance as the screen path.
-bool VisibleRadiance(float3 hitPosition, out float3 radiance)
+bool VisibleRadiance(float3 hitPosition, float roughness, float travel, float2 size, out float3 radiance)
 {
     radiance = 0;
     float4 clip = mul(_BurpeWorldVP,float4(hitPosition,1));
@@ -80,7 +80,9 @@ bool VisibleRadiance(float3 hitPosition, out float3 radiance)
     float3 visible = BurpeWorldPosition(uv,depth);
     if (distance(hitPosition,visible) > max(.003,eye*1.5/_BurpeWorldProjectionPixels)) return false;
 
-    radiance = _BurpeWorldSource.SampleLevel(sampler_PointClamp,uv,0).rgb;
+    float footprint = BurpeRadianceFootprint(roughness,travel,_BurpeWorldProjectionPixels,
+        _BurpeWorldEye.w > .5 ? 1 : eye);
+    radiance = BurpeVisibleColor(_BurpeWorldSource,_BurpeWorldMips,_BurpeWorldDepth,uv,size,depth,footprint);
     return true;
 }
 
@@ -121,7 +123,7 @@ void RayGenExecute(UnifiedRT::DispatchInfo dispatchInfo)
     float route = (instance.userMaterialID & 0x80000000u) != 0 ? 2 : 1;
     float3 hitPosition = ray.origin + ray.direction * hit.hitDistance;
     float3 radiance;
-    if (VisibleRadiance(hitPosition,radiance))
+    if (VisibleRadiance(hitPosition,roughness,hit.hitDistance,float2(depthWidth,depthHeight),radiance))
     {
         _BurpeWorldResult[pixel] = float4(radiance,BurpeHit(hit.hitDistance,route));
         return;

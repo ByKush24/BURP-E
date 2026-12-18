@@ -11,7 +11,8 @@ Shader "Hidden/BURP-E/Reflections"
         #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
         #include "BurpeReflectionCommon.hlsl"
 
-        TEXTURE2D_FLOAT(_BurpeTraceDepth);
+        Texture2D<float> _BurpeTraceDepth;
+        Texture2D<float4> _BurpeRadianceMips;
         TEXTURE2D_FLOAT(_BurpeDepthHierarchy);
         TEXTURE2D(_BurpeTraceNormals);
         TEXTURE2D(_BurpeTraceFlags);
@@ -79,7 +80,7 @@ Shader "Hidden/BURP-E/Reflections"
                 return range * (t * invW.y) / lerp(invW.x, invW.y, t);
             }
 
-            float4 TraceScreen(float3 origin, float3 ray, float2 receiverUV, float2 size)
+            float4 TraceScreen(float3 origin, float3 ray, float2 receiverUV, float2 size, float roughness)
             {
                 float3 a = TransformWorldToView(origin);
                 float3 v = TransformWorldToViewDir(ray, false);
@@ -144,7 +145,10 @@ Shader "Hidden/BURP-E/Reflections"
                             hitT >= travelled-slack && hitT <= end+slack &&
                             abs(-a.z-v.z*hitT-z) <= _BurpeTraceSettings.w)
                         {
-                            float3 color = SAMPLE_TEXTURE2D_X_LOD(_BlitTexture,sampler_PointClamp,uv,0).rgb;
+                            float scale = abs(UNITY_MATRIX_P[1][1])*size.y*.5;
+                            float footprint = BurpeRadianceFootprint(roughness,hitT,scale,unity_OrthoParams.w > .5 ? 1 : z);
+                            float3 color = BurpeVisibleColor(_BlitTexture,_BurpeRadianceMips,
+                                _BurpeTraceDepth,uv,size,raw,footprint);
                             return float4(color,BurpeHit(hitT,0));
                         }
                         // Never march behind an occluder to accept a second apparent hit.
@@ -203,7 +207,7 @@ Shader "Hidden/BURP-E/Reflections"
                 geometric = UnpackNormalOctQuadEncode(output.direction.zw);
                 float3 origin = surface + geometric * BurpeReflectionBias(surface,_WorldSpaceCameraPos);
 
-                output.radiance = TraceScreen(origin,ray,uv,float2(width,height));
+                output.radiance = TraceScreen(origin,ray,uv,float2(width,height),roughness);
                 return output;
             }
             ENDHLSL

@@ -9,3 +9,4 @@ Deferred+ runs textured RSM GI and SSR-first hybrid reflections in TestGrnds. Th
 See [Session 0011](logs/0011-2026-12-17-reflection-roughness.md) for measurements and [README](README.md#enable-burp-e) for setup.
 Session 0012 checkpoint. Full-resolution mirror SSR and conservative BVH continuation are wired. TestGrnds imported the 128x1 kernel. Next verify gameplay routes, GI replacement and GPU cost.
 Session 0012 gameplay checkpoint. Corrected static batch ranges, 100x skin scale, mixed light and signed resolve. FPS_PhysicalReactions 1080p readback now has 123079 lit GI samples. Next address the unsupported FPS arms and traversal cost.
+FPS gameplay follow-up. Autodesk and first-person graphs now register (18/18 skins). Tested guarded radiance mips, roof and local lamp. Next improve near-field GI sampling and measure again.
