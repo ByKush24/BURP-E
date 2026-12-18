@@ -107,6 +107,7 @@ namespace ByKush.BURPE
                         return TextureHandle.nullHandle;
                     }
                     lightFrame=GetLightFrame(bounds,GatherLights(captureCenter,layers,lightBudget));
+                    PrepareGatherOffsets(distance,lightFrame.Size);
                 }
 
                 var p=graph.ImportTexture(captureHandles[0]);
@@ -179,12 +180,39 @@ namespace ByKush.BURPE
             RecordGeometry(cmd,2,-1);
         }
 
+        // A projected bounce radius is constant across the orthographic RSM.
+        // Partition it once per capture. Dense near samples and progressively
+        // wider outer cells integrate the projected area without a full scan.
+        private readonly Vector4[] gatherOffsets = new Vector4[121];
+        private int gatherCount;
+        private void PrepareGatherOffsets(float distance, Vector2 size)
+        {
+            int rings = mapSize <= 24 ? 2 : mapSize <= 48 ? 3 : 5;
+            Vector2Int Cell(int index, float span)
+            {
+                if (index == 0) return new Vector2Int(0,1);
+                int radius = Mathf.Min(mapSize, Mathf.CeilToInt(distance * mapSize / span));
+                int lo = 1 << (Math.Abs(index)-1);
+                int hi = Math.Abs(index) == rings ? radius : Math.Min(radius, 2*lo-1);
+                return new Vector2Int(Math.Sign(index)*((lo+hi)/2),Math.Max(0,hi-lo+1));
+            }
+            gatherCount = 0;
+            for (int y = -rings; y <= rings; ++y)
+            for (int x = -rings; x <= rings; ++x)
+            {
+                var u = Cell(x,size.x);
+                var v = Cell(y,size.y);
+                int area = u.y*v.y;
+                if (area > 0) gatherOffsets[gatherCount++] = new Vector4(u.x,v.x,area,0);
+            }
+        }
+
         private void RecordGather(RasterCommandBuffer cmd,GatherData data)
         {
             inputs.Clear();
             inputs.SetMatrix(ViewProjection,data.Projection);
-            inputs.SetVector("_BurpeSearchRadius", new Vector4(data.Distance / data.Light.Size.x,
-                data.Distance / data.Light.Size.y,0,0));
+            inputs.SetVectorArray("_BurpeGatherOffsets",gatherOffsets);
+            inputs.SetInteger("_BurpeGatherCount",gatherCount);
             inputs.SetMatrix("_BurpeReceiverView",data.View);
             inputs.SetMatrix("_BurpeLightVP",data.Light.VP);
             inputs.SetVector(LightDirection,data.Light.ToLight);

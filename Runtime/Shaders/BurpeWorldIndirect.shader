@@ -22,7 +22,8 @@ Shader "Hidden/BURP-E/World Indirect"
         int _BurpeLocalLightCount;
         float4 _BurpeLocalPositions[32], _BurpeLocalColors[32], _BurpeLocalDirections[32], _BurpeLocalCones[32];
         float _BurpePreserveAmbient;
-        float2 _BurpeSearchRadius;
+        float4 _BurpeGatherOffsets[121];
+        int _BurpeGatherCount;
         float3 _BurpeLightDirection, _BurpeLightColor;
         float _BurpeTexelArea;
         int _BurpeMapSize;
@@ -226,18 +227,20 @@ Shader "Hidden/BURP-E/World Indirect"
         {
             float3 irradiance = 0.0;
             float3 receiverNormal = secondaryVisibility ? SurfaceNormal(input) : SafeNormalize(input.normal);
-            // Orthographic projection bounds all possible emitters by a rectangle.
-            int2 lo = 0, hi = _BurpeMapSize;
-            if (secondaryVisibility)
+            int2 center = int2(LightUV(input.position)*_BurpeMapSize);
+            int count = secondaryVisibility ? _BurpeGatherCount : _BurpeMapSize*_BurpeMapSize;
+            [loop] for (int i = 0; i < count; ++i)
             {
-                float2 center = LightUV(input.position);
-                lo = max(0, int2(floor((center - _BurpeSearchRadius) * _BurpeMapSize)));
-                hi = min(_BurpeMapSize, int2(ceil((center + _BurpeSearchRadius) * _BurpeMapSize)));
-            }
-            [loop] for (int y = lo.y; y < hi.y; y++)
-            [loop] for (int x = lo.x; x < hi.x; x++)
-            {
-                int3 coord = int3(x, y, 0);
+                int3 coord;
+                float represented = 1;
+                if (secondaryVisibility)
+                {
+                    float3 sampleCell = _BurpeGatherOffsets[i].xyz;
+                    coord = int3(center + int2(sampleCell.xy),0);
+                    if (any(coord.xy < 0) || any(coord.xy >= _BurpeMapSize)) continue;
+                    represented = sampleCell.z;
+                }
+                else coord = int3(i % _BurpeMapSize,i / _BurpeMapSize,0);
                 float4 source = _BurpePositions.Load(coord);
                 if (source.w <= 0.0) continue;
                 float3 delta = source.xyz - input.position;
@@ -254,7 +257,8 @@ Shader "Hidden/BURP-E/World Indirect"
                 if (!any(flux > 0)) continue;
                 if (secondaryVisibility && _BurpeVisibilitySteps > 0 &&
                     Occluded(input.position, receiverNormal, source.xyz, sourceNormal)) continue;
-                float form = receiverCos * sourceCos / max(distanceSquared, source.w * InvPi);
+                float area = source.w * represented;
+                float form = receiverCos * sourceCos * represented / max(distanceSquared, area * InvPi);
                 if (secondaryVisibility)
                     form *= 1.0 - smoothstep(0.64, 1.0, distanceSquared / (_BurpeMaximumDistance * _BurpeMaximumDistance));
                 irradiance += flux * form;

@@ -68,7 +68,7 @@ namespace ByKush.BURPE
                    !SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat,GraphicsFormatUsage.Render))
                     throw new NotSupportedException("BURP-E needs three float render targets and a supported indirect shader.");
                 if(scope.HasValue&&(!scope.Value.IsValid()||!scope.Value.isLoaded))throw new ArgumentException("A loaded scene is required.",nameof(scope));
-                if(mapSize<4||mapSize>32)throw new ArgumentOutOfRangeException(nameof(mapSize));
+                if(mapSize<4||mapSize>96)throw new ArgumentOutOfRangeException(nameof(mapSize));
                 material=new Material(shader){hideFlags=HideFlags.HideAndDontSave};
                 if(material.FindPass("Capture")!=CapturePass||material.FindPass("Indirect")!=IndirectPass)
                     throw new NotSupportedException("BURP-E indirect shader passes are unavailable.");

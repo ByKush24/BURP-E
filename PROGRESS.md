@@ -1,12 +1,9 @@
 # BURP-E progress
 
-Deferred+ runs textured RSM GI and SSR-first hybrid reflections in TestGrnds. The reflection update adds roughness-directed rays, hierarchical screen traversal, mip-filtered radiance and surface-aware spatial reconstruction. Compact BVH queries include budgeted skinned meshes and support lit cutouts.
+TestGrnds FPS_PhysicalReactions now runs full-resolution mirror SSR, compacted world continuation and independent world-space diffuse bounce. Valid hits replace native base environment specular. Valid GI receivers replace native ambient by default.
 
-- Unity 6000.6.2f1 / URP 17.6.0, DX12, RTX 3060 Laptop. C# and shaders compiled. The isolated RSM regression and FPS_PhysicalReactions Play Mode smoke ran. The gold sphere broadened between roughness 0.025 and 0.570. At default budgets, the route capture included SSR, rigid world and 79,245 skinned-hit display pixels.
-- At native 1080p, measured GPU passes averaged 3.54 ms total. SSR took 0.15 ms and the world pass 2.26 ms, including 1.39 ms for BVH builds. These are Editor GPU markers. The provisional 2.5 ms target remains open.
-- Off-screen hit lighting is approximate. Fine detail on rough curved surfaces can still show sampling noise. Skin rebuild budgets limit coverage. Deployment and non-reference backends remain unqualified.
+Unity 6000.6.2f1, URP 17.6 Deferred+, DX12, RTX 3060 Laptop at native 1920x1080. The final 40-frame Editor sample averaged 5.76 ms across GPU markers against a provisional 2.5 ms budget. World tracing including builds accounted for 3.29 ms. All 18 skinned instances registered. Mixed sunlight and local lights produced nonzero indirect illumination in gameplay.
 
-See [Session 0011](logs/0011-2026-12-17-reflection-roughness.md) for measurements and [README](README.md#enable-burp-e) for setup.
-Session 0012 checkpoint. Full-resolution mirror SSR and conservative BVH continuation are wired. TestGrnds imported the 128x1 kernel. Next verify gameplay routes, GI replacement and GPU cost.
-Session 0012 gameplay checkpoint. Corrected static batch ranges, 100x skin scale, mixed light and signed resolve. FPS_PhysicalReactions 1080p readback now has 123079 lit GI samples. Next address the unsupported FPS arms and traversal cost.
-FPS gameplay follow-up. Autodesk and first-person graphs now register (18/18 skins). Tested guarded radiance mips, roof and local lamp. Next improve near-field GI sampling and measure again.
+Next measure traversal and deforming-mesh rebuilds separately in a moving shot. Check off-screen shading at the viewport boundary and under overlapping roofs. Deferred, Vulkan and standalone player performance remain unverified.
+
+See [Session 0012](logs/0012-2026-12-18-gameplay-continuation.md) for measurements and [README](README.md#enable-burp-e) for setup.
